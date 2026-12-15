@@ -1,3 +1,14 @@
+# Farewell — Codexify is no longer working
+
+> [!CAUTION]
+> **Codexify is discontinued and no longer working.**
+>
+> OpenAI has unified ChatGPT's Chat and Work/Codex usage limits on the backend, so using ChatGPT's ordinary Chat mode no longer avoids Work/Codex quotas—once the shared limit is reached, Thinking and Pro models are disabled in Chat mode as well. Because this breaks the core purpose of Codexify, the project is now archived and will no longer be maintained.
+>
+> Thank you to everyone who used, tested, and contributed to Codexify.
+
+---
+
 # [Codexify](https://codexify.dev/)
 
 Landing page: **https://codexify.dev/**
