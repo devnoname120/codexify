@@ -25,7 +25,7 @@ test("family-specific availability is preserved and unobserved efforts are never
   ] };
   const catalog = buildCapabilityCatalog(capabilities, "account-b");
   expect(catalog.models.map(model => [model.label, model.efforts.map(effort => [effort.label, effort.available])])).toEqual([
-    ["GPT-6 Astra", [["Pro", true]]], ["GPT-6", [["Instant", true], ["High", false]]], ["GPT-5.5", [["Medium", true], ["Extra High", true]]],
+    ["GPT-6", [["Instant", true], ["High", false]]], ["GPT-6 Astra", [["Pro", true]]], ["GPT-5.5", [["Medium", true], ["Extra High", true]]],
   ]);
   expect(resolveBrowserModel("gpt-6-astra", "max", capabilities).effortIndex).toBe(2);
   expect(() => resolveBrowserModel("gpt-6-sol", "max", capabilities)).toThrow("not discovered");
@@ -42,20 +42,21 @@ test("only an observed GPT-6 Pro effort creates the Astra naming exception", () 
   expect(account("5.6", ["Pro"]).models.map(model => model.label)).toEqual(["GPT-5.6"]);
 });
 
-test("verified plans name otherwise unnamed models without changing IDs or efforts", () => {
-  const capabilities: AccountCapabilities = {models:[...account("6", ["Instant", "High", "Pro"]).models, ...account("5.5", ["Medium"]).models]};
-  for (const [planKind, suffix] of [["pro", " Sol"], ["free", " Luna"], ["go", " Luna"], ["unknown", ""]] as const) {
-    const catalog = buildCapabilityCatalog(capabilities, "account-plan", undefined, planKind);
-    expect(catalog.models.map(model => model.label)).toEqual(["GPT-6 Astra", `GPT-6${suffix}`, `GPT-5.5${suffix}`]);
-    expect(catalog.models.map(model => [model.id, model.efforts.map(effort => effort.id)])).toEqual([
-      ["gpt-6-astra", ["max"]], ["gpt-6-sol", ["low", "high"]], ["gpt-5.5-sol", ["medium"]],
-    ]);
-  }
-  const observedNames = {models:modelsFromDiscoveredEfforts("5.6", observed(["High"]), "GPT-5.6 Luna")};
-  expect(buildCapabilityCatalog(observedNames, "observed", undefined, "pro").models[0]!.label).toBe("GPT-5.6 Luna");
+test("new versions and tier names come from their rows or Latest announcements", () => {
+  const catalog = buildCapabilityCatalog({models:[
+    ...modelsFromDiscoveredEfforts("7.1-terra",observed(["High"]), "GPT‑7.1 Terra"),
+    ...modelsFromDiscoveredEfforts("latest",observed(["Medium","Pro"]).map(effort=>({
+      ...effort,observedModelVersion:"6.3",observedModelName:"sol",
+    }))),
+    ...modelsFromDiscoveredEfforts("latest",observed(["Instant"])),
+  ]}, "observed");
+  expect(catalog.models.map(model=>[model.id,model.label,model.efforts.map(effort=>effort.id)])).toEqual([
+    ["gpt-7.1-terra","GPT-7.1 Terra",["high"]],
+    ["gpt-6.3-sol","GPT-6.3 Sol",["medium","max"]],
+  ]);
 });
 
-test("plain model labels exclude descriptions and unknown variants", () => {
-  expect(["GPT-6", "GPT-5.6", "GPT-5.5"].map(browserModelFamilyFromLabel)).toEqual(["6", "5.6", "5.5"]);
-  expect(browserModelFamilyFromLabel("GPT-5.5 Preview")).toBeUndefined();
+test("model labels support new numbered versions and exclude descriptions", () => {
+  expect(["GPT-6", "GPT-5.6", "GPT-7.1 Terra"].map(browserModelFamilyFromLabel)).toEqual(["6", "5.6", "7.1-terra"]);
+  expect(browserModelFamilyFromLabel("GPT-7.1 A lengthy description")).toBeUndefined();
 });

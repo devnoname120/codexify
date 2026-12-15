@@ -2253,7 +2253,7 @@ async fn health(State(state): State<HealthState>) -> (StatusCode, Json<Value>) {
         });
     let is_ready = tunnel_counts.as_ref().map_or_else(
         || state.ready.load(Ordering::Acquire),
-        |(active, _)| *active > 0,
+        |(active, configured)| *configured == 0 || *active > 0,
     );
     let mut payload = json!({
         "status": if is_ready { "ok" } else { "starting" },
@@ -2285,6 +2285,8 @@ async fn health(State(state): State<HealthState>) -> (StatusCode, Json<Value>) {
 /// Build the axum app and serve it. Ports `startHttpServer`.
 pub async fn start_http_server(mut config: AppConfig) -> anyhow::Result<()> {
     let native_tunnel = config.configured_openai_tunnels().next().is_some();
+    // A saved native tunnel keeps the listener private even when every client is disabled.
+    let enabled_tunnel_count = config.enabled_openai_tunnels().count();
     if native_tunnel {
         if config.api_key.is_some() {
             anyhow::bail!("native tunnel mode cannot use a caller-supplied local MCP API key");
@@ -2397,13 +2399,15 @@ pub async fn start_http_server(mut config: AppConfig) -> anyhow::Result<()> {
         .as_ref()
         .map(|supervisor| supervisor.start());
     let tool_count = tools.len();
-    let ready = Arc::new(AtomicBool::new(!native_tunnel));
-    let multi_availability = (!config.additional_openai_tunnels.is_empty()).then(|| {
-        Arc::new(TunnelAvailability {
-            active: Mutex::new(0),
-            ready: ready.clone(),
-        })
-    });
+    let ready = Arc::new(AtomicBool::new(enabled_tunnel_count == 0));
+    let multi_availability = (native_tunnel
+        && (!config.additional_openai_tunnels.is_empty() || enabled_tunnel_count == 0))
+        .then(|| {
+            Arc::new(TunnelAvailability {
+                active: Mutex::new(0),
+                ready: ready.clone(),
+            })
+        });
 
     // Streamable HTTP transport config. `json_response` mirrors the TS
     // `enableJsonResponse: true` so simple request/response tools return
@@ -2478,7 +2482,7 @@ pub async fn start_http_server(mut config: AppConfig) -> anyhow::Result<()> {
     };
 
     let mut mcp_routes = Router::new().nest_service("/mcp", make_service(connector_schemas));
-    for tunnel in config.configured_openai_tunnels() {
+    for tunnel in config.enabled_openai_tunnels() {
         mcp_routes = mcp_routes.nest_service(
             &crate::openai_tunnel::local_mcp_path(tunnel),
             make_service(Arc::new(
@@ -2494,12 +2498,9 @@ pub async fn start_http_server(mut config: AppConfig) -> anyhow::Result<()> {
             upstreams: upstreams.clone(),
             filesystem: Some(config.filesystem_worker.clone()),
             ready: ready.clone(),
-            multi_tunnel: multi_availability.as_ref().map(|availability| {
-                (
-                    availability.clone(),
-                    config.configured_openai_tunnels().count(),
-                )
-            }),
+            multi_tunnel: multi_availability
+                .as_ref()
+                .map(|availability| (availability.clone(), enabled_tunnel_count)),
         })
         .merge(mcp_routes)
         .layer(axum::middleware::from_fn_with_state(
@@ -2606,6 +2607,11 @@ pub async fn start_http_server(mut config: AppConfig) -> anyhow::Result<()> {
         axum::serve(listener, app).await?;
         return Ok(());
     }
+    if enabled_tunnel_count == 0 {
+        println!("Exposure: loopback only; all saved OpenAI tunnels are disabled");
+        axum::serve(listener, app).await?;
+        return Ok(());
+    }
 
     if config.additional_openai_tunnels.is_empty() {
         println!("Exposure: loopback only; starting OpenAI Secure MCP Tunnel");
@@ -2613,7 +2619,7 @@ pub async fn start_http_server(mut config: AppConfig) -> anyhow::Result<()> {
     } else {
         println!(
             "Exposure: loopback only; starting {} OpenAI Secure MCP Tunnels",
-            config.configured_openai_tunnels().count()
+            enabled_tunnel_count
         );
         run_with_openai_tunnels(
             listener,
@@ -3050,7 +3056,7 @@ async fn run_with_openai_tunnels(
     tokio::task::yield_now().await;
     let cancellation = CancellationToken::new();
     let mut tasks = tokio::task::JoinSet::new();
-    for (index, settings) in config.configured_openai_tunnels().cloned().enumerate() {
+    for (index, settings) in config.enabled_openai_tunnels().cloned().enumerate() {
         let config = config.clone();
         let availability = availability.clone();
         let cancellation = cancellation.clone();
@@ -4987,6 +4993,7 @@ mod tests {
         });
         let cancellation = CancellationToken::new();
         let settings = |tunnel_id: &str, client_path| crate::types::OpenAiTunnelConfig {
+            enabled: true,
             tunnel_id: tunnel_id.into(),
             api_key_ref: format!("file:{}", key.display()),
             organization_id: None,
@@ -5064,7 +5071,15 @@ mod tests {
             upstreams: Arc::new(HashMap::new()),
             filesystem: None,
             ready,
+            multi_tunnel: Some((availability.clone(), 0)),
+        };
+        let (code, Json(payload)) = health(State(state.clone())).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(payload["tunnelsReady"], 0);
+        assert_eq!(payload["tunnelsConfigured"], 0);
+        let state = HealthState {
             multi_tunnel: Some((availability.clone(), 2)),
+            ..state
         };
         let (code, Json(payload)) = health(State(state.clone())).await;
         assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);

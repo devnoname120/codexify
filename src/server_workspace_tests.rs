@@ -493,12 +493,14 @@ async fn tunnel_routes_attribute_anonymous_discovery_without_cross_tunnel_or_cha
         true,
     ));
     let first_settings = crate::types::OpenAiTunnelConfig {
+        enabled: true,
         tunnel_id: "tunnel_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
         api_key_ref: "env:NOT_USED".into(),
         organization_id: None,
         client_path: None,
     };
     let second_settings = crate::types::OpenAiTunnelConfig {
+        enabled: true,
         tunnel_id: "tunnel_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
         ..first_settings.clone()
     };

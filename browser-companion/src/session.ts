@@ -3,11 +3,11 @@
 // Keep selector and verification changes structurally reviewable against upstream.
 import type { Locator, Page } from "patchright";
 import {observeReadOnly} from "./observation";
-import {parseEffortAnnouncement,uiLabels,uiLabelPattern} from "./ui-localization";
+import {localizedEffortId,parseEffortAnnouncement,uiLabels,uiLabelPattern} from "./ui-localization";
 import { composerText } from "./composer";
-import {BrowserCompanionError,browserStage} from "./errors";
+import {BrowserCompanionError,ModelOptionUnavailableError,browserStage} from "./errors";
 import {withChatGptModelOptions} from "./model-picker";
-import { browserEffortIdFromLabel, modelsFromDiscoveredEfforts, type AccountCapabilities, type BrowserModelFamily, type DiscoveredBrowserEffort } from "./models";
+import { browserEffortIdFromLabel, modelPickerRoutes, modelVersionFromId, modelsFromDiscoveredEfforts, pickerModelId, readModelOptionRows, type AccountCapabilities, type BrowserModelPickerRow, type DiscoveredBrowserEffort, type DiscoveredBrowserModel } from "./models";
 import { selectChatGptModelFamily } from "./model-selection";
 
 export const CHATGPT_TEMPORARY_CHAT_URL = "https://chatgpt.com/?temporary-chat=true";
@@ -72,13 +72,32 @@ export const CHATGPT_EFFORT_SLIDER_SELECTOR = '[data-model-reasoning-effort-slid
 export const CHATGPT_EFFORT_SLIDER_MAX_OPTIONS = 16;
 
 /** Model identity precedes the localized slider position; punctuation is not language-specific. */
-export function parseChatGptModelAnnouncement(text: string): {
+export function parseChatGptModelAnnouncement(text: string, effortHint?: string): {
   version: string; name?: string; mode: string;
 } | undefined {
   const normalized = text.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim();
-  const match = /^(?:GPT[-\s]?)?(\d+(?:\.\d+)?)(?:\s+(Sol|Luna|Astra))?\s+([^\p{P}]+)(?:\p{P}|$)/iu.exec(normalized);
+  const match = /^(?:GPT[\p{Pd}\s]?)?([1-9]\d{0,3}(?:\.\d{1,4}){0,3})\s+([^\p{P}]+)(?:\p{P}|$)/iu.exec(normalized);
   if (!match) return undefined;
-  return { version: match[1]!, ...(match[2] ? { name: match[2].toLowerCase() } : {}), mode: match[3]!.trim() };
+  const label = match[2]!.trim();
+  const named = /^([a-z][a-z0-9]{0,23})\s+(.+)$/i.exec(label);
+  if (named && !localizedEffortId(label) && (localizedEffortId(named[2]!)
+    || (effortHint && browserEffortIdFromLabel(named[2]!) === effortHint)
+    || /^(sol|luna|astra)$/i.test(named[1]!))) {
+    return { version:match[1]!, name:named[1]!.toLowerCase(), mode:named[2]! };
+  }
+  return { version:match[1]!, mode:label };
+}
+
+/** undefined means only effort text was shown. null means the evidence disagrees. */
+export function observedChatGptModel(descriptions:readonly string[], effort:string):{
+  observedModelVersion:string; observedModelName?:string;
+} | null | undefined {
+  const models = descriptions.map(text => parseChatGptModelAnnouncement(text,effort)).filter(model => model !== undefined);
+  const first = models[0];
+  if (!first) return undefined;
+  const names = new Set(models.flatMap(model => model.name ? [model.name] : []));
+  if (names.size > 1 || models.some(model => model.version !== first.version || browserEffortIdFromLabel(model.mode) !== effort)) return null;
+  return {observedModelVersion:first.version,observedModelName:[...names][0]};
 }
 
 /** Read model evidence only from the slider's own active picker. */
@@ -87,6 +106,8 @@ export async function readChatGptModelAnnouncements(slider: Locator,signal?:Abor
     const doc = element.ownerDocument;
     const descriptions = (element.closest('[role="menuitem"]')?.getAttribute("aria-describedby") ?? "")
       .split(/\s+/).filter(Boolean).map(id => doc.getElementById(id)?.textContent ?? "");
+    const valueText = element.getAttribute("aria-valuetext");
+    if (valueText) descriptions.push(valueText);
     // Some accounts now announce only the effort ("Pro, 5 of 5"); the model
     // version is shown in the picker header as adjacent text nodes ("6" + "Pro").
     const menu = element.closest('[role="menu"]');
@@ -196,13 +217,66 @@ async function waitForEffortSurface(
   control: Locator,
   timeoutMs: number,
   signal?:AbortSignal,
+  model?: string,
+  effort?: string,
 ): Promise<Omit<ChatGptEffortActivation, "method"> | undefined> {
   const deadline = Date.now() + timeoutMs;
+  let openedModelView = false;
+  let offeredOtherModels = false;
+  let sawRateLimitedEffortMenu = false;
   do {
     signal?.throwIfAborted();
     const surface = await observeReadOnly(visibleEffortSurface(page, control),signal);
     if (surface) return surface;
-    if (Date.now() >= deadline) return undefined;
+    const menu = await chatGptEffortMenuForControl(page,control);
+    if (await observeReadOnly(menu.isVisible().catch(()=>false),signal)) {
+      const rows = typeof menu.getByRole === "function"
+        ? await observeReadOnly(readModelOptionRows(menu), signal).catch(() => [])
+        : [];
+      const effortRows = rows.flatMap(row => {
+        const id = localizedEffortId(row.label);
+        return id ? [{ ...row, effortId: id }] : [];
+      });
+      const disabledEfforts = effortRows.filter(row => !row.available);
+      const enabledEfforts = effortRows.filter(row => row.available);
+      if (disabledEfforts.length > 0 && enabledEfforts.length === 0
+        && (!effort || effort !== "low" || disabledEfforts.some(row => row.effortId === effort))) {
+        sawRateLimitedEffortMenu = true;
+      }
+      if (!openedModelView) {
+        const checked = menu.locator('[role="menuitemradio"][aria-checked="true"]').filter({visible:true});
+        let choice = checked;
+        if (model && await checked.count() === 0) {
+          offeredOtherModels = rows.some(row => row.available && row.family);
+          const [route] = modelPickerRoutes(rows,model);
+          if (route) choice = menu.locator(
+            '[role="menuitemradio"][data-browser-model-family=' + JSON.stringify(route) + ']',
+          ).filter({visible:true});
+        }
+        const count = await observeReadOnly(choice.evaluateAll(nodes=>nodes.filter(node=>
+          !node.closest('[inert],[aria-hidden="true"]')
+          && node.getAttribute("aria-disabled")!=="true" && !node.hasAttribute("disabled")).length),signal);
+        if (count === 1 && await choice.count() === 1) {
+          // An open model list may have no checked row, such as after retiring
+          // or rolling over the previous model. Use the requested model then.
+          signal?.throwIfAborted();
+          await choice.click({timeout:Math.max(1,deadline-Date.now()),signal});
+          openedModelView = true;
+        }
+      }
+    }
+    if (Date.now() >= deadline) {
+      if (sawRateLimitedEffortMenu) {
+        throw new BrowserCompanionError(
+          "ChatGPT usage limit reached: reasoning and Pro models are disabled until your limit resets",
+          "rate_limited",
+        );
+      }
+      if (model && offeredOtherModels && !openedModelView) {
+        throw new ModelOptionUnavailableError("ChatGPT did not offer the requested model in this conversation",modelVersionFromId(model));
+      }
+      return undefined;
+    }
     await new Promise(resolveSleep => setTimeout(resolveSleep, 50));
   } while (true);
 }
@@ -218,7 +292,7 @@ async function clearGhostEffortState(page: Page, control: Locator): Promise<void
 export async function activateChatGptEffortMenu(
   page: Page,
   control: Locator,
-  options: { settleMs?: number; signal?:AbortSignal } = {},
+  options: { settleMs?: number; signal?:AbortSignal; model?:string; effort?:string } = {},
 ): Promise<ChatGptEffortActivation> {
   options.signal?.throwIfAborted();
   // Presentation attributes can change while opening the picker. Keep the
@@ -232,7 +306,7 @@ export async function activateChatGptEffortMenu(
   await clearGhostEffortState(page, control);
   options.signal?.throwIfAborted();
   await control.click({ force: true, timeout: Math.max(1, settleMs),signal:options.signal });
-  const clickedSurface = await waitForEffortSurface(page, control, settleMs,options.signal);
+  const clickedSurface = await waitForEffortSurface(page,control,settleMs,options.signal,options.model,options.effort);
   if (clickedSurface) return { method: "click", ...clickedSurface };
 
   await clearGhostEffortState(page, control);
@@ -243,7 +317,7 @@ export async function activateChatGptEffortMenu(
     pointerType: "mouse",
     isPrimary: true,
   },{timeout:Math.max(1,settleMs)});
-  const pointerSurface = await waitForEffortSurface(page, control, settleMs,options.signal);
+  const pointerSurface = await waitForEffortSurface(page,control,settleMs,options.signal,options.model,options.effort);
   if (pointerSurface) return { method: "pointerdown", ...pointerSurface };
   throw new Error(
     "ChatGPT effort control did not expose its owned menu or structural slider after click and primary pointerdown",
@@ -289,6 +363,8 @@ export async function readChatGptEffortSnapshot(
         min: slider?.getAttribute("aria-valuemin") ?? null,
         max: slider?.getAttribute("aria-valuemax") ?? null,
         value: slider?.getAttribute("aria-valuenow") ?? null,
+        sliderCount: sliders.length,
+        lockedScale: Boolean(container.querySelector('[data-orientation="horizontal"][data-locked="true"]')),
         locks: Array.from(container.querySelectorAll("[data-selected]"), tick =>
           tick.getAttribute("data-locked") ?? (power ? "false" : null)),
         labels: Array.from(container.querySelectorAll("[data-selected]"), tick =>
@@ -296,6 +372,9 @@ export async function readChatGptEffortSnapshot(
       };
     }),signal);
     const state = parseChatGptEffortSliderState(snapshot.min, snapshot.max, snapshot.value);
+    if (!state && snapshot.sliderCount === 0 && snapshot.lockedScale) {
+      throw new BrowserCompanionError("ChatGPT usage limit reached: effort slider is locked until your limit resets", "rate_limited");
+    }
     if (!state) throw new Error("ChatGPT effort slider exposed an invalid ARIA range");
     if (snapshot.locks.some(lock => lock !== "true" && lock !== "false")) break;
     if (snapshot.locks.length === state.max - state.min + 1) {
@@ -307,26 +386,28 @@ export async function readChatGptEffortSnapshot(
   throw new Error("ChatGPT effort availability could not be verified from its slider ticks");
 }
 
-export function chatGptEffortLabelFromAnnouncement(text: string, state: ChatGptEffortSliderState): string | undefined {
+export function chatGptEffortLabelFromAnnouncement(text: string, state: ChatGptEffortSliderState, effortHint?:string): string | undefined {
   const announcement=parseEffortAnnouncement(text);
   if(!announcement||announcement.position!==state.value-state.min+1||announcement.total!==state.max-state.min+1)return undefined;
-  return parseChatGptModelAnnouncement(announcement.label)?.mode??announcement.label;
+  return parseChatGptModelAnnouncement(announcement.label,effortHint)?.mode??announcement.label;
 }
 
 export async function readCurrentEffortLabel(menu: ChatGptEffortActivation,signal?:AbortSignal): Promise<string> {
   const deadline = Date.now() + 1_000;
   do {
     const state = await readChatGptEffortSnapshot(menu.sliderContainer,1_000,signal);
+    const tickLabel = state.labels[state.value - state.min];
+    const effortHint = tickLabel ? browserEffortIdFromLabel(tickLabel) : undefined;
     const valueText = await observeReadOnly(menu.slider.getAttribute("aria-valuetext",{timeout:1_500}),signal);
     if (valueText?.trim()) {
-      const counted = chatGptEffortLabelFromAnnouncement(valueText, state);
+      const counted = chatGptEffortLabelFromAnnouncement(valueText, state,effortHint);
       if (counted) return counted;
       if (!parseEffortAnnouncement(valueText)) {
-        return parseChatGptModelAnnouncement(valueText)?.mode ?? valueText.trim();
+        return parseChatGptModelAnnouncement(valueText,effortHint)?.mode ?? valueText.trim();
       }
     }
     const labels = (await readChatGptModelAnnouncements(menu.slider,signal))
-      .map(text => chatGptEffortLabelFromAnnouncement(text, state)).filter((label): label is string => Boolean(label));
+      .map(text => chatGptEffortLabelFromAnnouncement(text,state,effortHint)).filter((label): label is string => Boolean(label));
     if (new Set(labels).size === 1) return labels[0]!;
     if (Date.now() >= deadline) break;
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -361,7 +442,7 @@ export async function moveChatGptEffortSlider(
   }
 }
 
-export async function discoverChatGptEfforts(menu: ChatGptEffortActivation, signal?:AbortSignal): Promise<DiscoveredBrowserEffort[]> {
+export async function discoverChatGptEfforts(menu: ChatGptEffortActivation, signal?:AbortSignal, usePickerLabels=false): Promise<DiscoveredBrowserEffort[]> {
   const initial = await readChatGptEffortSnapshot(menu.sliderContainer,1_000,signal);
   const efforts: DiscoveredBrowserEffort[] = [];
   try {
@@ -371,14 +452,16 @@ export async function discoverChatGptEfforts(menu: ChatGptEffortActivation, sign
       let label = initial.labels[index];
       if (available) {
         await moveChatGptEffortSlider(menu, initial.min + index,signal);
-        label = await readCurrentEffortLabel(menu,signal);
+        const live = usePickerLabels ? await readChatGptEffortSnapshot(menu.sliderContainer,1_000,signal) : undefined;
+        label = live?.labels[index] ?? await readCurrentEffortLabel(menu,signal);
       }
       // An unlabeled locked tick does not establish an effort name. Do not invent one.
       if (!label) continue;
       const id = browserEffortIdFromLabel(label);
       if (efforts.some(effort => effort.id === id)) throw new Error("ChatGPT exposed duplicate effort labels");
-      const observedModelName=available?(await readChatGptModelAnnouncements(menu.slider,signal)).map(parseChatGptModelAnnouncement).find(model=>model?.name)?.name:undefined;
-      efforts.push({ id, label, index, available, reason:available ? null : "not_available_for_account",...(observedModelName?{observedModelName}:{}) });
+      const observed = available ? observedChatGptModel(await readChatGptModelAnnouncements(menu.slider,signal),id) : undefined;
+      if (observed === null) continue;
+      efforts.push({ id, label, index, available, reason:available ? null : "not_available_for_account",...observed });
     }
   } finally {
     // The caller may have released its operation deadline. Never start a new
@@ -468,26 +551,43 @@ export async function detectChatGptAccountCapabilities(
   if ((await observeReadOnly(composerText(composer),options.signal)).trim()) throw new Error("ChatGPT capability discovery requires an empty composer");
   options.onProgress?.("opening model picker");
   let menu = await browserStage("picker_open","ChatGPT did not open its effort picker",()=>activateChatGptEffortMenu(page, effortButton,{signal:options.signal}));
-  let originalFamily: BrowserModelFamily | undefined;
+  let originalFamily: BrowserModelPickerRow | undefined;
   let originalValue: number | undefined;
   try {
     options.onProgress?.("reading models");
     const {value:rows} = await withChatGptModelOptions(menu,()=>activateChatGptEffortMenu(page,effortButton,{signal:options.signal}),async(_scope,rows)=>rows,{signal:options.signal});
-    const modelFamilies = [...new Set(rows.flatMap(row=>row.family?[row.family]:[]))];
+    const modelFamilies = [...new Set(rows.flatMap(row=>row.family&&row.available?[row.family]:[]))];
     if (modelFamilies.length === 0) throw new BrowserCompanionError("ChatGPT model picker did not expose a supported model family","model_unavailable",{phase:"model_identity"});
     const checked=rows.filter(row=>row.checked&&row.family);
     originalFamily=checked.length===1?checked[0]!.family:undefined;
     if (!originalFamily) throw new BrowserCompanionError("ChatGPT did not identify its selected model family","model_unavailable",{phase:"model_identity"});
     originalValue = (await readChatGptEffortSnapshot(menu.sliderContainer,1_000,options.signal)).value;
-    const models: AccountCapabilities["models"][number][] = [];
+    const models = new Map<string, DiscoveredBrowserModel>();
     for (const family of modelFamilies) {
       options.signal?.throwIfAborted();
       options.onProgress?.(`reading efforts ${family}`);
       menu = await selectChatGptModelFamily(menu, family, () => activateChatGptEffortMenu(page, effortButton,{signal:options.signal}),options.signal);
       const familyLabel=rows.find(row=>row.family===family)?.label;
-      models.push(...modelsFromDiscoveredEfforts(family, await browserStage("effort_selection","ChatGPT could not inspect the model's effort range",()=>discoverChatGptEfforts(menu,options.signal)),familyLabel));
+      const efforts = await browserStage("effort_selection","ChatGPT could not inspect the model's effort range",
+        ()=>discoverChatGptEfforts(menu,options.signal,!!pickerModelId(family)));
+      for (const model of modelsFromDiscoveredEfforts(family, efforts, familyLabel)) {
+        const previous = models.get(model.id);
+        const merged = new Map(previous?.efforts.map(effort => [effort.id,effort]));
+        for (const effort of model.efforts) {
+          const existing = merged.get(effort.id);
+          if (!existing?.available) merged.set(effort.id,effort);
+        }
+        models.set(model.id,{...model,efforts:[...merged.values()]});
+      }
     }
-    return { models };
+    const catalog = [...models.values()];
+    const astra = models.get("gpt-6-astra");
+    const sol = models.get("gpt-6-sol");
+    if (astra && sol) {
+      catalog.splice(catalog.indexOf(astra),1);
+      catalog.splice(catalog.indexOf(sol),0,astra);
+    }
+    return { models:catalog };
   } finally {
     try {
       if (!options.signal?.aborted && originalFamily !== undefined && originalValue !== undefined) {

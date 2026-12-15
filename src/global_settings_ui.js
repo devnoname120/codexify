@@ -1,4 +1,4 @@
-function startGlobalSettings({api,onPlan,bindBackdrop=()=>{},getChats=()=>[],onOpenChat=()=>{},onReadiness=()=>{}}) {
+function startGlobalSettings({api,onPlan=()=>{},bindBackdrop=()=>{},getChats=()=>[],onOpenChat=()=>{},onReadiness=()=>{}}) {
   const byId=id=>document.getElementById(id);
   const icons={
     general:'<path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1M5.6 18.4l2.1-2.1m8.6-8.6 2.1-2.1"/><circle cx="12" cy="12" r="4"/>',
@@ -95,6 +95,7 @@ body.system-progress-visible{height:100dvh;display:flex;flex-direction:column}bo
 .setting-turn-limits{display:grid;gap:10px;width:100%}.setting-turn-limit{display:grid;grid-template-columns:minmax(0,1fr) 80px 28px;align-items:center;gap:8px;font-size:13px}.setting-turn-limit input{min-width:0;width:100%;box-sizing:border-box}.setting-turn-limit-label{display:flex;align-items:center;gap:9px;cursor:pointer;min-width:0}.setting-turn-limit-label span{overflow-wrap:anywhere}.setting-turn-limit input[type=checkbox]{width:16px;height:16px;margin:0;flex:none;accent-color:var(--accent);cursor:pointer}.setting-turn-limit[data-enabled=false] .setting-turn-limit-label{color:var(--muted)}#settings-dialog .setting-control .setting-reset{margin-top:6px}
 #settings-dialog .setting-object-summary{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--muted);font-size:12px}
 #settings-dialog .setting-object-summary button{font-size:12px;white-space:nowrap}
+.setting-tunnel-list{display:grid;gap:12px;margin-block:10px}.setting-tunnel-list:empty{display:none}.setting-tunnel-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:12px;font-size:13px}.setting-tunnel-details{display:grid;gap:4px;min-width:0}.setting-tunnel-details code{overflow-wrap:anywhere;color:var(--muted);font-size:11px}.setting-tunnel-toggle{display:flex;align-items:center;gap:6px;padding-block:9px}
 #settings-dialog .cutoff-body{padding:14px 18px}#settings-dialog .cutoff-body p{margin:0 0 12px}#settings-dialog .cutoff-body p:last-child{margin-bottom:0}#settings-dialog .cutoff-scroll{overflow-x:auto;margin:14px 0}#settings-dialog .cutoff-scroll table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}#settings-dialog .cutoff-scroll :is(th,td){text-align:right;white-space:nowrap;padding:9px 8px;border-bottom:1px solid var(--line)}#settings-dialog .cutoff-scroll :is(th,td):first-child{text-align:left;white-space:normal;overflow-wrap:anywhere;min-width:120px}#settings-dialog .cutoff-scroll th{color:var(--muted);font-weight:500}
 #settings-dialog.analytics-view{width:min(1280px,calc(100vw - 48px))}#settings-nav button[data-category=analytics]{margin-top:18px;border-top:1px solid var(--line);border-radius:0;padding-top:18px}#settings-dialog.analytics-view #settings-content-description{margin-bottom:18px}
 @media(max-width:680px){#settings-nav button[data-category=analytics]{margin-top:0;border-top:0;padding-top:10px}}
@@ -205,7 +206,7 @@ body.system-progress-visible{height:100dvh;display:flex;flex-direction:column}bo
     'agentChat.notifications.subagents':['Send notifications from all subagent chats. Existing event filters still apply. Restart Codexify to apply.','notifications','Subagent notifications'],
     'agentChat.notifications.events.completed':['A chat or goal finishes.','notifications','Completion'], 'agentChat.notifications.events.inputRequired':['A chat needs your reply. Repeated alerts are deduplicated.','notifications','Input required'], 'agentChat.notifications.events.goalBlocked':['A goal becomes blocked.','notifications','Goal blocked'], 'agentChat.notifications.events.errors':['An error prevents a chat from continuing.','notifications','Chat errors'], 'agentChat.notifications.events.messages':['Notify for new agent messages.','notifications','New messages'], 'agentChat.notifications.events.offline':['Notify when an agent goes offline.','notifications','Agent offline'], 'agentChat.notifications.urls':['Apprise destination URLs, one per line.','notifications','Delivery destinations'], 'agentChat.notifications.pythonPath':['Python executable used to deliver notifications.','notifications','Python executable'], 'agentChat.notifications.timeoutMs':['Notification delivery timeout, in milliseconds.','notifications','Delivery timeout'],
     'worktrees.mode':['Automatically create worktrees, always require them, or disable them.','workspaces','Creation mode'], 'worktrees.root':['Directory containing managed worktrees.','workspaces','Worktree directory'], 'worktrees.autoCleanupEnabled':['Remove old worktrees automatically.','workspaces','Automatic cleanup'], 'worktrees.keepCount':['Number of worktrees to keep during automatic cleanup.','workspaces','Worktrees to keep'], 'worktrees.allowSetupScript':['Run configured setup scripts when creating a worktree.','workspaces','Run setup scripts'], 'worktrees.upstreamRefreshMode':['Choose whether to refresh upstream references.','workspaces','Upstream refresh'],
-    apiKey:['Optional API authentication key.','connections'],conversationAuthToken:['Reference used when setting up conversations.','connections'],mcpServers:['Configure server commands, connections, and tool policies.','connections'],openaiTunnels:['Configure additional outbound tunnel connections.','connections'],openaiTunnel:['Configure the primary outbound tunnel connection.','connections'],allowedHosts:['HTTP Host names accepted by the server, one per line.','connections'],
+    apiKey:['Optional API authentication key.','connections'],conversationAuthToken:['Reference used when setting up conversations.','connections'],mcpServers:['Configure server commands, connections, and tool policies.','connections'],openaiTunnels:['Enable or disable any saved tunnel. Restart Codexify to apply.','connections'],openaiTunnel:['Configure or disable the primary tunnel. Restart Codexify to apply.','connections'],allowedHosts:['HTTP Host names accepted by the server, one per line.','connections'],
   };
   const enums={
     'agentChat.automation.browserSimplicity':[['off','Off'],['simplified','Simplified'],['bones','Bones — maximum simplicity']],
@@ -214,7 +215,6 @@ body.system-progress-visible{height:100dvh;display:flex;flex-direction:column}bo
   const RESET=Symbol('default'),invalidFields=new Map(),invalidText=new Map();
   let snapshot=null,global=null,dirty={},saving=false,savePromise=null,saveTimer,maintenance=false,statusTimer,previousInstance=null,rawEdited=false,shownRefreshState=null,category='general',rawMode=false,fields=[],saveError=null,inFlightChanges={},refreshSubmitting=false,refreshTimer=null,refreshEpoch=0;
   let notice=null,noticeTimer=null,maintenanceKind=null,statusReading=false,lastStatusAt=0,connectionLost=false,dismissedUpdate=null;
-  let fastSetupApplying=false,fastSetupRetry=false;
   const updatePending=value=>['preparing','scheduled','installing','validating','restarting'].includes(value?.state);
   const updateFailure=value=>['failed','rolled_back'].includes(value?.state);
   const updateMessage=value=>({
@@ -250,7 +250,6 @@ body.system-progress-visible{height:100dvh;display:flex;flex-direction:column}bo
     const button=byId('global-update');button.hidden=!global?.latest?.updateAvailable&&!updating&&!updateFailure(update);button.disabled=maintenance||updatePending(update);button.setAttribute('aria-busy',String(updating));button.textContent=updating?'Updating…':updateFailure(update)?'Retry update':'Update';button.title=view&&updating?`${view.title} ${view.detail||''}`:'Update Codexify';
     byId('settings-update').disabled=button.disabled;byId('global-footer').dataset.maintenance=String(busy);
     document.documentElement.style.setProperty('--system-progress-height',`${progress.hidden?0:progress.getBoundingClientRect().height}px`);
-    renderFastSetup();
   }
   function runtimeNotice(title,detail='',error=false) {
     clearTimeout(noticeTimer);notice={title,detail,error,loading:maintenance,dismiss:!maintenance};renderRuntime();
@@ -303,40 +302,9 @@ body.system-progress-visible{height:100dvh;display:flex;flex-direction:column}bo
   }
   for(const [key,operation]of [['start','start'],['stop','stop'],['login','login'],['models','capabilities']])browserNodes[key].addEventListener('click',()=>void controlBrowser(operation));
   const browserTimer=setInterval(()=>{if(dialog.open&&!rawMode&&browserCard.isConnected&&!document.hidden)void refreshBrowser();},1500);
-  const message=(text,error=false)=>{byId('settings-save-state').textContent=text;byId('settings-save-state').dataset.error=String(error);byId('settings-reload').hidden=!error;renderFastSetup();};
+  const message=(text,error=false)=>{byId('settings-save-state').textContent=text;byId('settings-save-state').dataset.error=String(error);byId('settings-reload').hidden=!error;};
   const storedAt=(object,path)=>path.split('.').reduce((value,key)=>value&&Object.hasOwn(value,key)?value[key]:undefined,object);
   const draftAt=path=>{const pending=Object.hasOwn(dirty,path)?dirty:inFlightChanges;return Object.hasOwn(pending,path)?pending[path]===RESET?undefined:pending[path]:storedAt(snapshot.document,path);};
-  const fastSetupCard=document.createElement('section');fastSetupCard.id='settings-fast-setup';fastSetupCard.className='settings-card';fastSetupCard.setAttribute('aria-labelledby','settings-fast-setup-heading');
-  fastSetupCard.innerHTML='<h4 class="settings-card-heading" id="settings-fast-setup-heading">Fast setup</h4><div class="setting-row"><p class="setting-help" id="settings-fast-setup-description">Steer delivery, stalled-browser recovery, automatic retries, progress and agent controls. Fewer decorations and sounds. Browser simplification, infinite retries and turn renewal stay separate opt-ins.</p><div class="setting-control"><button type="button" class="settings-primary" id="settings-fast-setup-apply" aria-describedby="settings-fast-setup-description">Apply fast setup</button></div></div>';
-  const fastSetupButton=fastSetupCard.querySelector('button');
-  function fastSetupBlocked() {
-    const setup=snapshot?.fastSetup;
-    if(!setup?.changes||typeof setup.changes!=='object'||Array.isArray(setup.changes)||!Object.keys(setup.changes).length)return 'Fast setup is unavailable.';
-    if(fastSetupApplying||saving)return 'Saving settings…';
-    if(maintenance||updatePending(global?.update)||connectionLost)return 'Wait for Codexify to finish starting or updating.';
-    if(rawEdited||rawMode)return 'Save raw configuration changes before applying fast setup.';
-    if(invalidFields.size)return 'Fix the highlighted settings first.';
-    if(Object.keys(dirty).length&&!(fastSetupRetry&&JSON.stringify(dirty)===JSON.stringify(setup.changes)))return 'Save current settings before applying fast setup.';
-    return '';
-  }
-  function renderFastSetup() {
-    const blocked=fastSetupBlocked(),applied=snapshot?.fastSetup?.applied===true;
-    fastSetupButton.disabled=Boolean(blocked)||applied;
-    fastSetupButton.textContent=fastSetupApplying?'Applying…':applied?'Fast setup saved':fastSetupRetry?'Retry fast setup':'Apply fast setup';
-    fastSetupButton.title=blocked||'';fastSetupButton.setAttribute('aria-busy',String(fastSetupApplying));
-  }
-  fastSetupButton.addEventListener('click',async()=>{
-    if(fastSetupBlocked()||snapshot?.fastSetup?.applied===true)return;
-    fastSetupApplying=true;fastSetupRetry=false;
-    dirty=structuredClone(snapshot.fastSetup.changes);renderFastSetup();
-    try {
-      const saved=await saveChanges();
-      fastSetupRetry=!saved&&snapshot?.fastSetup?.applied!==true;
-      // New input can arrive while the request is in flight. Never replace an
-      // invalid field or unsaved raw draft just to refresh the preset card.
-      if(saved&&!invalidFields.size&&!rawEdited&&!Object.keys(dirty).length)renderEditor();
-    }finally{fastSetupApplying=false;renderFastSetup();}
-  });
   function describe(path,sample) {
     const root=path.split('.')[0],meta=metadata[path],key=path.split('.').at(-1);
     let section=groups[root]||'Other settings',group=meta?.[1];
@@ -370,7 +338,6 @@ body.system-progress-visible{height:100dvh;display:flex;flex-direction:column}bo
     return label==='Required'?label:`${text} (default)`;
   }
   function queue(path,value,control) {
-    fastSetupRetry=false;
     control?.setAttribute('data-default',String(value===RESET));
     if(control?.tagName!=='SELECT'&&control?.matches('input,textarea'))control.placeholder=value===RESET?defaultText(path):'';
     const previous=draftAt(path),wasInvalid=invalidFields.has(path);
@@ -381,12 +348,69 @@ body.system-progress-visible{height:100dvh;display:flex;flex-direction:column}bo
     }
     dirty[path]=value;saveError=null;message('Saving…');clearTimeout(saveTimer);saveTimer=setTimeout(()=>void saveChanges(),600);
   }
+  function tunnelToggles(path, editor) {
+    const list=document.createElement('div');
+    list.className='setting-tunnel-list';
+    const entries=value=>path==='openaiTunnels'?(Array.isArray(value)?value:[]):[value];
+    const refresh=()=>{
+      list.replaceChildren();
+      entries(draftAt(path)).forEach((tunnel,index)=>{
+        if(typeof tunnel?.tunnelId!=='string')return;
+        const row=document.createElement('div');
+        row.className='setting-tunnel-row';
+        const details=document.createElement('div');
+        details.className='setting-tunnel-details';
+        const name=document.createElement('input');
+        name.type='text';
+        name.className='setting-input';
+        name.maxLength=80;
+        name.placeholder='Tunnel name (optional)';
+        name.value=tunnel.name??'';
+        name.disabled=invalidFields.has(path);
+        name.setAttribute('aria-label',`Tunnel name for ${tunnel.tunnelId}`);
+        const id=document.createElement('code');
+        id.textContent=tunnel.tunnelId;
+        details.append(name,id);
+        const toggle=document.createElement('label');
+        toggle.className='setting-tunnel-toggle';
+        const checkbox=document.createElement('input');
+        checkbox.type='checkbox';
+        checkbox.checked=tunnel.enabled!==false;
+        checkbox.disabled=invalidFields.has(path);
+        checkbox.setAttribute('aria-label',`Enable tunnel ${tunnel.tunnelId}`);
+        const state=document.createElement('span');
+        state.textContent=checkbox.checked?'Enabled':'Disabled';
+        const saveTunnel=update=>{
+          const current=structuredClone(entries(draftAt(path)));
+          if(invalidFields.has(path)||current[index]?.tunnelId!==tunnel.tunnelId){refresh();return;}
+          update(current[index]);
+          const value=path==='openaiTunnels'?current:current[0];
+          editor.value=JSON.stringify(value,null,2);
+          queue(path,value,editor);
+        };
+        name.addEventListener('input',()=>saveTunnel(tunnel=>{
+          const value=name.value.trim();
+          if(value)tunnel.name=value;
+          else delete tunnel.name;
+        }));
+        checkbox.addEventListener('change',()=>{
+          state.textContent=checkbox.checked?'Enabled':'Disabled';
+          saveTunnel(tunnel=>{tunnel.enabled=checkbox.checked;});
+        });
+        toggle.append(checkbox,state);
+        row.append(details,toggle);
+        list.append(row);
+      });
+    };
+    refresh();
+    return {list,refresh};
+  }
   function drawField(field) {
     const {path,name,help,sample}=field,storedValue=draftAt(path),value=path==='audit.logFile'&&typeof storedValue==='string'&&!storedValue.trim()?undefined:storedValue,row=document.createElement('div');row.className='setting-row';row.dataset.settingRow=path;
     const copy=document.createElement('div'),caption=document.createElement('label');caption.className='setting-label';caption.textContent=name;caption.title=path;copy.append(caption);
     if(help){const description=document.createElement('p');description.className='setting-help';description.textContent=help;copy.append(description);}
     const controls=document.createElement('div');controls.className='setting-control';row.append(copy,controls);
-    let control,read;
+    let control,read,refreshTunnels;
     if(path==='agentChat.turnRenewal.limits') {
       control=document.createElement('div');control.className='setting-turn-limits';
       const defaults=storedAt(snapshot.defaults,path)??sample??[],saved=value??defaults;
@@ -446,6 +470,11 @@ body.system-progress-visible{height:100dvh;display:flex;flex-direction:column}bo
         row.classList.add('setting-wide');const summary=document.createElement('div');summary.className='setting-object-summary';const info=document.createElement('span');info.textContent=value==null?defaultText(path):`${Array.isArray(value)?value.length:Object.keys(value).length} configured ${Array.isArray(value)?'entries':path==='mcpServers'?'servers':'fields'}`;
         const edit=document.createElement('button');edit.type='button';edit.innerHTML=`Edit configuration ${icon('arrow')}`;edit.setAttribute('aria-expanded','false');summary.append(info,edit);controls.append(summary);
         control=document.createElement('textarea');control.hidden=true;control.value=value==null?'':JSON.stringify(value,null,2);control.placeholder=value==null?defaultText(path):'';read=()=>control.value.trim()?JSON.parse(control.value):RESET;
+        if(path==='openaiTunnel'||path==='openaiTunnels'){
+          const toggles=tunnelToggles(path,control);
+          refreshTunnels=toggles.refresh;
+          controls.append(toggles.list);
+        }
         edit.addEventListener('click',()=>{control.hidden=!control.hidden;tools.hidden=control.hidden;edit.setAttribute('aria-expanded',String(!control.hidden));edit.firstChild.textContent=control.hidden?'Edit configuration ':'Hide editor ';if(!control.hidden)control.focus();});
         const tools=document.createElement('div');tools.className='setting-editor-tools';tools.hidden=true;const format=document.createElement('button');format.type='button';format.textContent='Format JSON';format.addEventListener('click',()=>{try{control.value=JSON.stringify(JSON.parse(control.value),null,2);control.dispatchEvent(new Event('input'));}catch{control.dispatchEvent(new Event('input'));}});tools.append(format,document.createTextNode('JSON · validated before saving'));controls.append(control,tools);
       }else{control=document.createElement('input');control.type=typeof sample==='number'||path.endsWith('port')?'number':field.secret?'password':'text';control.value=value??'';control.placeholder=value==null?defaultText(path):'';if(path.startsWith('agentChat.automation.retryTimings.')){control.min=path.endsWith('jitterPercent')?'0':'1';control.max=path.endsWith('jitterPercent')?'100':'86400';control.step='1';}if(control.type==='password')control.autocomplete='new-password';read=()=>control.value.trim()===''?RESET:control.type==='number'?Number(control.value):control.value;}
@@ -454,7 +483,7 @@ body.system-progress-visible{height:100dvh;display:flex;flex-direction:column}bo
       if(path==='agentChat.offlineTimeoutMinutes'||(path.startsWith('agentChat.automation.retryTimings.')&&!path.endsWith('.infiniteRetries')))read=()=>{if(!control.value.trim())return RESET;const number=Number(control.value);if(!Number.isInteger(number)||number<Number(control.min)||number>Number(control.max))throw new Error(`${name} must be a whole number between ${control.min} and ${control.max}.`);return number;};
       if(invalidText.has(path))control.value=invalidText.get(path);
       control.dataset.default=String(value==null);control.className='setting-input';control.id=`setting-${path.replaceAll('.','-')}`;control.setAttribute('aria-label',path);caption.htmlFor=control.id;
-      control.addEventListener(control.tagName==='SELECT'?'change':'input',()=>{try{queue(path,read(),control);}catch(error){delete dirty[path];invalidText.set(path,control.value);invalidFields.set(path,(path==='agentChat.offlineTimeoutMinutes'||path.startsWith('agentChat.automation.retryTimings.'))?error.message:`${name} must be valid JSON.`);control.setAttribute('aria-invalid','true');message(invalidFields.get(path),true);}});
+      control.addEventListener(control.tagName==='SELECT'?'change':'input',()=>{try{queue(path,read(),control);}catch(error){delete dirty[path];invalidText.set(path,control.value);invalidFields.set(path,(path==='agentChat.offlineTimeoutMinutes'||path.startsWith('agentChat.automation.retryTimings.'))?error.message:`${name} must be valid JSON.`);control.setAttribute('aria-invalid','true');message(invalidFields.get(path),true);}refreshTunnels?.();});
       if(!structured)controls.append(control);
       if(stringList||structured){const reset=document.createElement('button');reset.type='button';reset.className='setting-reset';reset.textContent='Use default';reset.setAttribute('aria-label',`Use default for ${name}`);reset.addEventListener('click',()=>{queue(path,RESET,control);renderForm();});controls.append(reset);}
     }
@@ -504,8 +533,6 @@ body.system-progress-visible{height:100dvh;display:flex;flex-direction:column}bo
     if(rawMode)return;
     const form=byId('settings-form');form.replaceChildren();
     if(category==='analytics'&&!query){usageDashboard.mount(form);void extras.refresh();return;}
-    const fastSetupVisible=Boolean(snapshot?.fastSetup)&&(!query&&['general','browser'].includes(category)||query&&fastSetupCard.textContent.toLowerCase().includes(query));
-    if(fastSetupVisible){form.append(fastSetupCard);renderFastSetup();}
     const browserVisible=!query&&category==='browser'||query&&'browser session start browser stop browser sign in refresh models'.includes(query);
     if(browserVisible){form.append(browserCard);renderBrowser();void refreshBrowser();}
     const eventOrder=['completed','inputRequired','goalBlocked','errors','messages','offline'];
@@ -513,7 +540,7 @@ body.system-progress-visible{height:100dvh;display:flex;flex-direction:column}bo
     const sections=new Map();for(const field of matching){const title=query?`${categories.find(item=>item.id===field.category).name} · ${field.section}`:field.section;if(!sections.has(title))sections.set(title,[]);sections.get(title).push(field);}
     for(const [title,items] of sections){const card=document.createElement('section');card.className='settings-card';const heading=document.createElement('h4');heading.className='settings-card-heading';heading.textContent=title;card.append(heading,...items.map(drawField));form.append(card);}
     if(category==='chats'&&!query)form.append(cutoffCard());
-    if(!matching.length&&!browserVisible&&!fastSetupVisible){const empty=document.createElement('div');empty.className='settings-empty';empty.innerHTML='<strong>No settings found</strong><p>Try another search or choose a category.</p>';form.append(empty);}
+    if(!matching.length&&!browserVisible){const empty=document.createElement('div');empty.className='settings-empty';empty.innerHTML='<strong>No settings found</strong><p>Try another search or choose a category.</p>';form.append(empty);}
   }
   for(const item of categories){const button=document.createElement('button');button.type='button';button.dataset.category=item.id;button.innerHTML=`${icon(item.id)}<span>${item.name}</span>`;button.addEventListener('click',()=>{category=item.id;byId('settings-search').value='';renderForm();byId('settings-main').scrollTop=0;});byId('settings-nav').append(button);}
   byId('settings-analytics-back').addEventListener('click',()=>{category='general';byId('settings-search').value='';renderForm();byId('settings-main').scrollTop=0;});
@@ -524,7 +551,7 @@ body.system-progress-visible{height:100dvh;display:flex;flex-direction:column}bo
     message(snapshot.restartRequired?'Saved. Restart Codexify to apply changes.':'All changes saved.');
     if(global?.connectorRefresh?.source==='manual'||['queued','running'].includes(global?.connectorRefresh?.phase)){shownRefreshState=null;renderRefresh(global.connectorRefresh);}
   }
-  async function load(){snapshot=await(await api('/api/settings')).json();extras.preferences({...snapshot.defaults?.agentChat?.extras,...snapshot.document?.agentChat?.extras});dirty={};saveError=null;fastSetupRetry=false;renderEditor();void loadCutoffEstimates();}
+  async function load(){snapshot=await(await api('/api/settings')).json();extras.preferences({...snapshot.defaults?.agentChat?.extras,...snapshot.document?.agentChat?.extras});dirty={};saveError=null;renderEditor();void loadCutoffEstimates();}
   function changeDocument(changes) {
     const document=JSON.parse(JSON.stringify(snapshot.document));
     for(const [path,value] of Object.entries(changes)){const parts=path.split('.');let target=document;for(const part of parts.slice(0,-1)){if(!target[part]||typeof target[part]!=='object')target[part]={};target=target[part];}if(value===RESET)delete target[parts.at(-1)];else target[parts.at(-1)]=value;}
@@ -539,7 +566,7 @@ body.system-progress-visible{height:100dvh;display:flex;flex-direction:column}bo
     savePromise=(async()=>{
       try{snapshot=await(await api('/api/settings',{method:'POST',body:JSON.stringify(body)})).json();saveError=null;extras.preferences({...snapshot.defaults?.agentChat?.extras,...snapshot.document?.agentChat?.extras});if(!rawEdited)byId('settings-raw').value=snapshot.raw;window.dispatchEvent(new CustomEvent('codexify-message-mode-change',{detail:snapshot.document?.agentChat?.defaultMessageMode??snapshot.defaults?.agentChat?.defaultMessageMode??'queue'}));if(invalidFields.size)message(invalidFields.values().next().value,true);else if(snapshot.schemaRefreshError)message('Settings saved. Automatic tool refresh could not be queued. Use Refresh connector.',true);else message(snapshot.restartRequired?'Saved. Restart Codexify to apply changes.':'All changes saved.');return true;}
       catch(error){dirty={...changes,...dirty};saveError=error.message||'Settings were not saved.';message(saveError,true);return false;}
-      finally{saving=false;inFlightChanges={};renderFastSetup();}
+      finally{saving=false;inFlightChanges={};}
     })();
     const success=await savePromise;if(!success)return false;return Object.keys(dirty).length?saveChanges():!invalidFields.size;
   }

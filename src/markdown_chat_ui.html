@@ -483,12 +483,13 @@ svg { display:block; width:100%; height:100%; fill:none; stroke:currentColor; st
     if (document.hidden || waitingForPresenceRefresh) return;
     const actual = stopping ? { state:"online", label:"online", delay:null } : presenceDetails(lastAgentCall, Date.now() + clockOffset, agentWaitingUntil, agentPresenceUntil);
     const wake = actual.state === "offline" ? (sending ? {label:"Saving message",description:"Saving your message."} : wakeStatus) : null;
+    const wakePhase = wake?.phase || "";
     const { state, label, delay } = wake ? {state:"waking",label:wake.label,delay:actual.delay} : actual;
     const node = el("presence");
-    const changed = node.dataset.state !== state, waiting = state === "waiting";
+    const changed = node.dataset.state !== state || (node.dataset.wakePhase || "") !== wakePhase, waiting = state === "waiting";
     if (changed) {
-      const waking = state === "waking";
-      const svg = icon(waking ? ["M12 1.5a10.5 10.5 0 0 1 10.5 10.5"] : waiting ? ["M20 16a9.5 9.5 0 1 0-4 4l6 2-2-6Z"] : state === "online" ? ["m6.5 12 3.5 3.5 7.5-8"] : state === "away" ? ["M12 5.5V12l5.6 3.2"] : ["m8 8 8 8", "m8 16 8-8"], `presence-symbol${waking ? " wake-spinner" : ""}`);
+      const waking = state === "waking", paused = waking && wakePhase === "paused";
+      const svg = icon(paused ? ["M9.5 8v8", "M14.5 8v8"] : waking ? ["M12 1.5a10.5 10.5 0 0 1 10.5 10.5"] : waiting ? ["M20 16a9.5 9.5 0 1 0-4 4l6 2-2-6Z"] : state === "online" ? ["m6.5 12 3.5 3.5 7.5-8"] : state === "away" ? ["M12 5.5V12l5.6 3.2"] : ["m8 8 8 8", "m8 16 8-8"], `presence-symbol${waking && !paused ? " wake-spinner" : ""}`);
       svg.setAttribute("viewBox", "0 0 24 24");
       svg.setAttribute("style", `stroke:${waiting ? "var(--waiting)" : state === "offline" || waking ? "#85898d" : "#fff"};stroke-width:${waiting ? 2 : waking ? 2.5 : 3}`);
       if (waiting) {
@@ -500,11 +501,12 @@ svg { display:block; width:100%; height:100%; fill:none; stroke:currentColor; st
         }
       } else {
         const circle = document.createElementNS(svg.namespaceURI, "circle");
-        for (const [key, value] of Object.entries({ cx:12, cy:12, r:10.5, fill:waking ? "none" : state === "online" ? "#159b27" : state === "away" ? "#eba916" : "#fff", stroke:state === "offline" || waking ? "#85898d" : "none", ...(waking ? {opacity:.2} : {}) })) circle.setAttribute(key, String(value));
+        for (const [key, value] of Object.entries({ cx:12, cy:12, r:10.5, fill:waking ? "none" : state === "online" ? "#159b27" : state === "away" ? "#eba916" : "#fff", stroke:state === "offline" || waking ? "#85898d" : "none", ...(waking && !paused ? {opacity:.2} : {}) })) circle.setAttribute(key, String(value));
         svg.prepend(circle);
       }
       node.replaceChildren(svg, make("span", "presence-label"));
       node.dataset.state = state;
+      node.dataset.wakePhase = wakePhase;
       el("chat").dataset.awaiting = String(waiting);
       el("awaiting-hint").hidden = !waiting;
       syncInputDescription(waiting);

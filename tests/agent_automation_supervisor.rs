@@ -10789,6 +10789,164 @@ async fn queued_verification_keeps_navigation_priority_over_materialization_prob
     assert_eq!(supervisor.queued_count().await, 1);
 }
 
+#[tokio::test]
+async fn materialization_pending_probe_is_not_starved_by_earlier_idle_chats() {
+    let f = fixture().await;
+    // Register several verified idle chats that sort before `materialization_task`
+    // (`explicit-z-materialization` > `a-idle-*` and `supervisor-online`).
+    for index in 0..4 {
+        let (idle_task, idle_chat) = add_task(
+            &f,
+            &format!("a-idle-{index}"),
+            &format!("https://chatgpt.com/c/idle-{index}"),
+        )
+        .await;
+        let goal = f.store.set_goal(&idle_task, "Idle goal", 100).unwrap();
+        f.store.run_goal(&idle_task, goal.revision, 101).unwrap();
+        idle_chat.record_agent_call(1000).await.unwrap();
+    }
+    let (mat_task, mat_chat) = add_task(
+        &f,
+        "z-materialization-target",
+        "https://chatgpt.com/c/example",
+    )
+    .await;
+    mat_chat.record_agent_call(1000).await.unwrap();
+    assert!(
+        mat_chat
+            .record_file_materialization("direct", 1)
+            .await
+            .unwrap()
+    );
+    let executor = Arc::new(MaterializationInspectionExecutor {
+        visits: AtomicUsize::new(0),
+        approved: false,
+        busy: AtomicBool::new(false),
+    });
+    let mut config = f.config.markdown_chat.automation.clone();
+    config.auto_approve_tool_calls = true;
+    let supervisor = AgentAutomationSupervisor::new(config, executor.clone());
+    supervisor
+        .register_task(AutomationTaskHandle::new(
+            mat_task.clone(),
+            0,
+            f.store.clone(),
+            mat_chat.clone(),
+        ))
+        .await
+        .unwrap();
+    for (task, chat) in {
+        // Re-register the earlier idle tasks on the new supervisor.
+        let mut items = Vec::new();
+        for index in 0..4 {
+            let idle_task =
+                ConversationIdentity::from_openai_session(&format!("a-idle-{index}")).unwrap();
+            let idle_chat = MarkdownChatStore::default()
+                .chat(&f.config, Some(&idle_task), &SessionState::new())
+                .unwrap();
+            items.push((idle_task, idle_chat));
+        }
+        items
+    } {
+        supervisor
+            .register_task(AutomationTaskHandle::new(task, 0, f.store.clone(), chat))
+            .await
+            .unwrap();
+    }
+    supervisor
+        .scan_once(1000 + AUTOMATION_OFFLINE_AFTER_MS)
+        .await
+        .unwrap();
+    assert_eq!(
+        executor.visits.load(Ordering::SeqCst),
+        1,
+        "materialization_pending must get its dedicated probe even when earlier idle chats are probed first"
+    );
+}
+
+#[tokio::test]
+async fn pre_send_tool_call_does_not_falsely_reconcile_accepted_goal_as_completed() {
+    struct PreSendCallExecutor {
+        chat: Arc<codexify::markdown_chat::ChatFile>,
+        call_at_ms: u64,
+    }
+    #[async_trait]
+    impl AutomationExecutor for PreSendCallExecutor {
+        async fn execute(
+            &self,
+            execution: AutomationExecution,
+            events: mpsc::UnboundedSender<CompanionEvent>,
+            _: CancellationToken,
+        ) -> Result<CompanionActionSnapshot, AutomationExecutionError> {
+            self.chat.record_agent_call(self.call_at_ms).await.unwrap();
+            let _ = events.send(CompanionEvent {
+                sequence: 1,
+                action_id: execution.request.action_id.clone(),
+                at_ms: self.call_at_ms + 5,
+                kind: CompanionEventKind::SendAccepted,
+            });
+            let _ = events.send(CompanionEvent {
+                sequence: 2,
+                action_id: execution.request.action_id.clone(),
+                at_ms: self.call_at_ms + 6,
+                kind: CompanionEventKind::GenerationComplete {
+                    final_markdown: None,
+                    canonical_url: Some("https://chatgpt.com/c/example".into()),
+                },
+            });
+            Ok(CompanionActionSnapshot {
+                protocol_version: 1,
+                build: "fixture".into(),
+                action_id: execution.request.action_id,
+                state: CompanionActionState::Idle,
+                send_accepted: true,
+                canonical_url: Some("https://chatgpt.com/c/example".into()),
+                selected: None,
+                last_event_sequence: 2,
+                cooldown_until_ms: None,
+                attention: None,
+            })
+        }
+    }
+
+    let f = fixture().await;
+    let executor = Arc::new(PreSendCallExecutor {
+        chat: f.chat.clone(),
+        call_at_ms: 1005,
+    });
+    let supervisor =
+        AgentAutomationSupervisor::new(f.config.markdown_chat.automation.clone(), executor);
+    supervisor
+        .register_task(AutomationTaskHandle::new(
+            f.task.clone(),
+            0,
+            f.store.clone(),
+            f.chat.clone(),
+        ))
+        .await
+        .unwrap();
+    let goal = f.store.set_goal(&f.task, "Keep working", 100).unwrap();
+    f.store.run_goal(&f.task, goal.revision, 101).unwrap();
+    supervisor.scan_once(1000).await.unwrap();
+    supervisor.run_next(1002).await.unwrap().unwrap();
+    let before = f.store.load(&f.task).unwrap();
+    assert!(before.turn_renewal.send.is_some());
+    assert!(before.goal_wake.last_nudged_at_ms.is_some());
+
+    // Scan again right after Send: the pre-send tool call at t=1005 must NOT
+    // falsely reconcile this accepted goal turn as completed.
+    supervisor.scan_once(1015).await.unwrap();
+    let after = f.store.load(&f.task).unwrap();
+    assert_eq!(
+        after.goal_wake.last_nudged_at_ms,
+        before.goal_wake.last_nudged_at_ms
+    );
+    assert_eq!(
+        after.goal.unwrap().turn_count,
+        before.goal.unwrap().turn_count
+    );
+}
+
 #[async_trait]
 impl AutomationExecutor for MaterializationInspectionExecutor {
     async fn inspect_pending_materialization(

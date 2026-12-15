@@ -2256,3 +2256,90 @@ fn saved_local_cooldown_errors_migrate_to_queued_deadlines_without_new_backoff()
         }
     }
 }
+
+#[test]
+fn unanswered_accepted_goal_allows_manual_continue_reset_with_guards() {
+    let root = tempfile::tempdir().unwrap();
+    let store = AgentAutomationStore::new(root.path().join("automation")).unwrap();
+    let task = task("unanswered-continue");
+    let url = "https://chatgpt.com/c/unanswered-continue";
+    let pairing = store.issue_pairing(&task, url, 1, 2).unwrap();
+    store
+        .record_pairing_canonical_url(&task, pairing.generation, url, 3)
+        .unwrap();
+    store
+        .verify_pairing(&task, pairing.generation, 1, &pairing.reference, 4)
+        .unwrap();
+    let goal = store.set_goal(&task, "Keep working", 100).unwrap();
+    store.run_goal(&task, goal.revision, 101).unwrap();
+
+    // 1. Accepted, nudged Idle OfflineGoal can be manually continued.
+    store
+        .queue_action(
+            &task,
+            "unanswered-goal",
+            AutomationActionKind::OfflineGoal,
+            pairing.generation,
+            Some(goal.revision),
+            200,
+        )
+        .unwrap();
+    store.record_goal_turn(&task, "unanswered-goal").unwrap();
+    store
+        .record_goal_nudge(&task, "unanswered-goal", "direct", 1, 210)
+        .unwrap();
+    store
+        .update_action_status(
+            &task,
+            "unanswered-goal",
+            AutomationActionStatus::Idle,
+            None,
+            None,
+            210,
+        )
+        .unwrap();
+    let accepted = store.load(&task).unwrap();
+    assert!(accepted.can_continue_unanswered_goal());
+    // retry_mode() itself remains None so ordinary failure banners stay unchanged.
+    assert_eq!(accepted.retry_mode(), None);
+
+    let reset = store
+        .reset_failed_action_for_retry(&task, "unanswered-goal", 300)
+        .unwrap();
+    assert!(reset.bypass_conversation_cooldown);
+    let after = store.load(&task).unwrap();
+    assert!(after.goal_wake.last_nudged_at_ms.is_none());
+    assert!(!after.can_continue_unanswered_goal());
+
+    // 2. Unfenced OfflineCombined cannot be manually continued via this path.
+    store
+        .queue_action(
+            &task,
+            "unfenced-combined",
+            AutomationActionKind::OfflineCombined,
+            pairing.generation,
+            Some(goal.revision),
+            400,
+        )
+        .unwrap();
+    store.record_goal_turn(&task, "unfenced-combined").unwrap();
+    store
+        .record_goal_nudge(&task, "unfenced-combined", "direct", 2, 410)
+        .unwrap();
+    store
+        .update_action_status(
+            &task,
+            "unfenced-combined",
+            AutomationActionStatus::Idle,
+            None,
+            None,
+            410,
+        )
+        .unwrap();
+    assert!(!store.load(&task).unwrap().can_continue_unanswered_goal());
+    assert!(
+        store
+            .reset_failed_action_for_retry(&task, "unfenced-combined", 420)
+            .is_err()
+    );
+}

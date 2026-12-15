@@ -214,16 +214,9 @@ Both preserve model/apps menus, Stop, Copy and tool approvals. **Off** restores
 the full interface. Existing simplification settings remain compatible; restart
 Codexify to apply a level.
 
-**Fast setup** in Settings → General or Browser applies the recommended
-configuration in one save: Steer delivery, stalled-browser recovery, automatic
-retries, progress tracking and agent controls. Browser simplification
-(Simplified/Bones), infinite retries and turn renewal are not part of it; enable
-each separately if you want it. It also
-reduces animations, sounds and recap interruptions. Restart once using the
-existing button; tool refresh is queued automatically when needed. Model/effort
-choices, renewal limits and explicit per-chat stops remain yours. New quickstart
-setups receive these defaults automatically; reruns preserve saved choices.
-For scripted setup, `codexify config fast-setup` applies the same validated preset
+Quickstart fills in missing settings for message delivery, browser recovery,
+retries, progress tracking, and agent controls. Reruns preserve saved choices.
+For scripted setup, `codexify config fast-setup` applies the recommended preset
 in one command. Use `--config <path>` to target a particular installation.
 
 Healthy conversation switching now defaults to a one-second interval; actual

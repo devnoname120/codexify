@@ -642,6 +642,7 @@ mod tests {
         std::fs::write(&second, "second-private-test-credential").unwrap();
         let mut config = default_config(root.path().to_path_buf());
         config.openai_tunnel = Some(crate::types::OpenAiTunnelConfig {
+            enabled: true,
             tunnel_id: "tunnel_0123456789abcdef0123456789abcdef".into(),
             api_key_ref: format!("file:{}", first.display()),
             organization_id: None,
@@ -650,6 +651,7 @@ mod tests {
         config
             .additional_openai_tunnels
             .push(crate::types::OpenAiTunnelConfig {
+                enabled: true,
                 tunnel_id: "tunnel_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
                 api_key_ref: format!("file:{}", second.display()),
                 organization_id: None,

@@ -213,7 +213,7 @@ export function isChatGptPage(value:string):boolean {
   try {return new URL(value).origin === "https://chatgpt.com";} catch {return false;}
 }
 
-export async function navigatePage(page:Page,url:string,options:{signal?:AbortSignal;timeout?:number;reload?:boolean}={}):Promise<void> {
+export async function navigatePage(page:Page,url:string,options:{signal?:AbortSignal;timeout?:number;reload?:boolean;waitUntil?:"commit"|"domcontentloaded"}={}):Promise<void> {
   observeConversationRateLimits(page);
   options.signal?.throwIfAborted();
   const target = new URL(url);
@@ -253,7 +253,7 @@ export async function navigatePage(page:Page,url:string,options:{signal?:AbortSi
     releaseReservation();
     // Finish a failed load before the coordinator's 30s stall deadline. Native
     // navigation does not reliably cancel on an AbortSignal on every platform.
-    const settings={waitUntil:"domcontentloaded" as const,timeout:options.timeout??15_000,signal:options.signal};
+    const settings={waitUntil:options.waitUntil??"domcontentloaded",timeout:options.timeout??15_000,signal:options.signal};
     const response=options.reload?await page.reload(settings):await page.goto(target.href,settings);
     if(response?.status()===429){
       // A proxy or browser transport can fail to expose response headers.

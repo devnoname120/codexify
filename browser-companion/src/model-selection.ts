@@ -1,12 +1,12 @@
 // Derived from miuuyy/codex-chatgpt-web
 // src/adapters/chatgpt-web/model-selection.ts at f9ad4ae83a579287105ad822dd0c3e0029b04ef6.
-import { activateChatGptEffortMenu, parseChatGptEffortSliderState, parseChatGptModelAnnouncement, readChatGptModelAnnouncements } from "./session";
+import { activateChatGptEffortMenu, parseChatGptEffortSliderState, observedChatGptModel, readChatGptModelAnnouncements } from "./session";
 import type { Locator, Page } from "patchright";
 import {uiLabelPattern,parseEffortAnnouncement} from "./ui-localization";
 import { activeComposer, composerText } from "./composer";
 import { readChatGptEffortSnapshot, readCurrentEffortLabel, moveChatGptEffortSlider, chatGptEffortControls, requireChatGptEffortControl } from "./session";
-import { readModelOptionRows, browserEffortIdFromLabel, modelsFromDiscoveredEfforts, resolveBrowserModel, type AccountCapabilities, type BrowserEffort, type BrowserModelFamily, type ResolvedBrowserModel } from "./models";
-import { BrowserCompanionError, ModelOptionUnavailableError } from "./errors";
+import { readModelOptionRows, browserEffortIdFromLabel, browserModelFamilyFromLabel, modelPickerRoutes, modelVersionFromId, modelsFromDiscoveredEfforts, pickerModelId, resolveBrowserModel, type AccountCapabilities, type BrowserEffort, type BrowserModelPickerRow, type ResolvedBrowserModel } from "./models";
+import { BrowserCompanionError, ModelOptionUnavailableError, browserStage } from "./errors";
 import { canonicalChatGptConversationUrl } from "./protocol";
 import { modelFallbacks } from "./model-fallback";
 import {observeReadOnly} from "./observation";
@@ -14,7 +14,7 @@ import {withChatGptModelOptions} from "./model-picker";
 
 type EffortMenu = Awaited<ReturnType<typeof activateChatGptEffortMenu>>;
 
-function familyError(family: BrowserModelFamily, cause?: unknown): BrowserCompanionError {
+function familyError(family: BrowserModelPickerRow, cause?: unknown): BrowserCompanionError {
   return new BrowserCompanionError(
     `ChatGPT model ${family} could not be selected and verified. The pending message was not sent. Check the model in the browser; refresh the model catalog and retry.`,
     "model_unavailable",
@@ -22,7 +22,7 @@ function familyError(family: BrowserModelFamily, cause?: unknown): BrowserCompan
   );
 }
 
-async function familyOption(menu: EffortMenu, family: BrowserModelFamily,signal?:AbortSignal) {
+async function familyOption(menu: EffortMenu, family: BrowserModelPickerRow,signal?:AbortSignal) {
   await observeReadOnly(readModelOptionRows(menu.menu),signal);
   return menu.menu.locator(`[role="menuitemradio"][data-browser-model-family="${family}"]`);
 }
@@ -30,7 +30,7 @@ async function familyOption(menu: EffortMenu, family: BrowserModelFamily,signal?
 /** Model and effort are separate browser controls; a generic Pro label proves neither family. */
 export async function selectChatGptModelFamily(
   menu: EffortMenu,
-  family: BrowserModelFamily,
+  family: BrowserModelPickerRow,
   activate: () => Promise<EffortMenu>,
   signal?:AbortSignal,
 ): Promise<EffortMenu> {
@@ -67,48 +67,28 @@ export async function selectChatGptModelFamily(
   }
 }
 
-export function chatGptModelFamilyMatches(
-  descriptions: readonly string[],
-  family: BrowserModelFamily,
-  effort: BrowserEffort,
-  observedName?: string,
-): boolean {
-  // GPT-6 uses Sol below Pro and Astra at Pro. An old Latest picker can still use
-  // 5.6 at lower efforts; that is not proof of an explicitly requested GPT-6 turn.
-  const expectedName = family === "6" && effort === "max" ? "astra" : "sol";
-  const states = descriptions.flatMap(text => {
-    const state = parseChatGptModelAnnouncement(text);
-    return state ? [state] : [];
-  });
-  return states.length > 0 && states.every(state => state.version === family
-    && (!state.name || state.name === expectedName || state.name === observedName)
-    && browserEffortIdFromLabel(state.mode) === effort);
-}
-
 export function chatGptModelSelectionMatches(
   descriptions: readonly string[],
-  family: BrowserModelFamily,
+  model: string,
   effort: BrowserEffort,
   familyChecked: boolean,
   familyLabel: string | null,
+  route = browserModelFamilyFromLabel(familyLabel ?? ""),
 ): boolean {
-  if (!familyChecked) return false;
-  // The current picker announces only the effort. Its checked family radio is
-  // the model evidence; retain explicit version announcements when present.
-  const hasVersion = descriptions.some(text => parseChatGptModelAnnouncement(text) !== undefined);
-  const selectedVersion = /^(?:GPT[-\s]?)?(\d+(?:\.\d+)?)(?=\s|$)/i
-    .exec(familyLabel?.normalize("NFKC").trim() ?? "")?.[1];
-  if (!hasVersion && selectedVersion !== family) return false;
-  const evidence = hasVersion ? descriptions : descriptions
-    .filter(text => { const label = parseEffortAnnouncement(text)?.label ?? text.trim(); return label && browserEffortIdFromLabel(label) === effort; })
-    .map(text => `${family} ${text}`);
-  const observedName=/\b(Sol|Luna|Astra)\b/i.exec(familyLabel||"")?.[1]?.toLowerCase();
-  return chatGptModelFamilyMatches(evidence, family, effort, observedName);
+  if (!familyChecked || !route) return false;
+  const observed = observedChatGptModel(descriptions,effort);
+  if (observed === null) return false;
+  if (!observed && !descriptions.some(text => {
+    const label = parseEffortAnnouncement(text)?.label ?? text.trim();
+    return label && browserEffortIdFromLabel(label) === effort;
+  })) return false;
+  const evidence = {id:effort,label:effort,index:null,available:true,reason:null,...observed};
+  return modelsFromDiscoveredEfforts(route,[evidence],familyLabel??undefined).some(candidate => candidate.id === model);
 }
 
 export async function assertChatGptModelFamily(
   menu: EffortMenu,
-  family: BrowserModelFamily,
+  model: string,
   effort: BrowserEffort,
   effortIndex: number,
   settleMs = 0,
@@ -121,18 +101,23 @@ export async function assertChatGptModelFamily(
     const activate=()=>activateChatGptEffortMenu(menu.menu.page(),controls.first());
     const {value:rows}=await withChatGptModelOptions(menu,activate,async(_scope,rows)=>rows);
     const checkedRows=rows.filter(row=>row.checked&&row.family);
-    const checked=checkedRows.length===1&&checkedRows[0]!.family===family;
+    const selected = checkedRows.length === 1 ? checkedRows[0] : undefined;
     const state = parseChatGptEffortSliderState(
       await menu.slider.getAttribute("aria-valuemin"), await menu.slider.getAttribute("aria-valuemax"),
       await menu.slider.getAttribute("aria-valuenow"),
     );
     const descriptions = await readChatGptModelAnnouncements(menu.slider,signal);
-    const familyLabel = checked ? checkedRows[0]!.label : null;
-    if (state && state.value === state.min + effortIndex && chatGptModelSelectionMatches(descriptions, family, effort, checked, familyLabel)) return;
+    if (state && selected?.family && pickerModelId(selected.family) === model) {
+      const slider = await readChatGptEffortSnapshot(menu.sliderContainer,1_000,signal);
+      const label = slider.labels[slider.value-slider.min];
+      if (label && slider.min === state.min && slider.value === state.value && slider.max === state.max) descriptions.push(label);
+    }
+    if (state && state.value === state.min + effortIndex
+      && chatGptModelSelectionMatches(descriptions,model,effort,!!selected,selected?.label??null,selected?.family)) return;
     if (Date.now() >= deadline) break;
     await new Promise(resolve => setTimeout(resolve, 50));
   } while (true);
-  throw familyError(family);
+  throw new ModelOptionUnavailableError("ChatGPT did not verify the requested model and effort");
 }
 
 export interface SelectedBrowserModel extends ResolvedBrowserModel {
@@ -228,6 +213,9 @@ async function requestedEffort(menu: EffortMenu, effort: string, cachedIndex: nu
     if (!state.available[direct]) throw new ModelOptionUnavailableError("ChatGPT locks the requested effort");
     return {id:effort, label:state.labels[direct]!, index:direct, available:true, reason:null};
   }
+  if (state.available.every((available,index)=>!available || state.labels[index])) {
+    throw new ModelOptionUnavailableError("ChatGPT did not expose the requested effort");
+  }
   // Some picker versions label only the selected tick. Use a cached position as
   // a hint, verifying its live announcement; never treat the cache as authority.
   const currentLabel = await readCurrentEffortLabel(menu,signal);
@@ -257,12 +245,9 @@ export async function selectModelAndEffort(
   signal?: AbortSignal,
   deferConfirmation=false,
 ): Promise<SelectedBrowserModel> {
-  const family = /^gpt-(5\.5|5\.6|6)-(?:sol|astra)$/.exec(model)?.[1] as BrowserModelFamily | undefined;
-  const luna = model === "gpt-5.6-luna" && capabilities ? resolveBrowserModel(model, effort, capabilities) : null;
-  if (!luna && (!family || (model.endsWith("-astra") && (family !== "6" || effort !== "max"))
-    || (model === "gpt-6-sol" && effort === "max"))) {
-    throw new BrowserCompanionError("The requested ChatGPT model and effort are unsupported", "model_unavailable");
-  }
+  const family = modelVersionFromId(model);
+  const luna = capabilities?.models.some(candidate => candidate.id === model && candidate.family === null)
+    ? resolveBrowserModel(model, effort, capabilities) : null;
   const composer = await activeComposer(page, 30_000, signal);
   const form = composer.locator("xpath=ancestor::form[1]");
   const controls = await chatGptEffortControls(form);
@@ -277,25 +262,38 @@ export async function selectModelAndEffort(
     signal?.throwIfAborted();
     throw new BrowserCompanionError("ChatGPT's model control did not finish loading; nothing was sent","model_unavailable",{cause:error});
   });
-  let menu = await activateChatGptEffortMenu(page, control,{signal});
-  menu = await selectChatGptModelFamily(menu, family!, () => activateChatGptEffortMenu(page, control,{signal}),signal);
-  let resolved: ResolvedBrowserModel;
-  try {
-    const option = await requestedEffort(menu, effort, capabilities?.models.find(candidate => candidate.id === model)
-      ?.efforts.find(candidate => candidate.id === effort)?.index, signal);
-    resolved = resolveBrowserModel(model, effort, {models:modelsFromDiscoveredEfforts(family!, [option])});
-  } catch (error) {
-    await page.keyboard.press("Escape").catch(() => {});
-    signal?.throwIfAborted();
-    if (error instanceof ModelOptionUnavailableError) throw error;
-    throw new BrowserCompanionError(`The requested ChatGPT model and effort could not be selected in this conversation: ${error instanceof Error ? error.message : "verification failed"}`, "model_unavailable", {cause:error});
+  const activate = () => browserStage("picker_open", "ChatGPT did not open its model/effort picker", () => activateChatGptEffortMenu(page, control, { signal, model, effort }));
+  let menu = await activate();
+  const {value:rows} = await withChatGptModelOptions(menu,activate,async(_scope,rows)=>rows,{signal});
+  const routes = modelPickerRoutes(rows,model);
+  const cachedIndex = capabilities?.models.find(candidate => candidate.id === model)
+    ?.efforts.find(candidate => candidate.id === effort)?.index;
+  let selected: {route:BrowserModelPickerRow;effortIndex:number;origin:number;target:number} | undefined;
+  let unavailable: ModelOptionUnavailableError | undefined;
+  for (const route of routes) {
+    try {
+      menu = await selectChatGptModelFamily(menu,route,activate,signal);
+      const option = await requestedEffort(menu,effort,cachedIndex,signal);
+      const slider = await availableEffort(menu,option.index,signal);
+      const target = slider.min + option.index;
+      await moveChatGptEffortSlider(menu,target,signal);
+      await assertChatGptModelFamily(menu,model,effort,option.index,1_000,signal);
+      selected = {route,effortIndex:option.index,origin:slider.min,target};
+      break;
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!(error instanceof ModelOptionUnavailableError)) {
+        await page.keyboard.press("Escape").catch(() => {});
+        throw error;
+      }
+      unavailable = error;
+    }
   }
-  const effortIndex = resolved.effortIndex;
-  if (effortIndex === null) throw new BrowserCompanionError("ChatGPT did not identify the requested effort position", "model_unavailable");
-  const slider = await availableEffort(menu, effortIndex,signal);
-  const origin = slider.min;
-  const target = origin + effortIndex;
-  await moveChatGptEffortSlider(menu, target, signal);
+  if (!selected) {
+    await page.keyboard.press("Escape").catch(() => {});
+    throw unavailable ?? new ModelOptionUnavailableError("ChatGPT did not offer the requested model in this conversation",family);
+  }
+  const {effortIndex,origin,target} = selected;
   const selectedUrl = page.url();
   await page.keyboard.press("Escape");
   const label = (await control.innerText({timeout:1_500}).catch(()=>"")).trim();
@@ -309,10 +307,10 @@ export async function selectModelAndEffort(
     if (confirmed.min !== origin || confirmed.value !== target) {
       throw new BrowserCompanionError("ChatGPT did not persist the requested effort", "model_unavailable");
     }
-    await assertChatGptModelFamily(confirmation, resolved.family!, resolved.effort, effortIndex, 1_000,signal);
+    await assertChatGptModelFamily(confirmation, model, effort, effortIndex, 1_000,signal);
     await page.keyboard.press("Escape");
   }
-  return { ...resolved, selection:{ url:selectedUrl, label, origin } };
+  return { id:model, family:family??selected.route, effort, effortIndex, lunaThink:false, selection:{ url:selectedUrl, label, origin } };
 }
 
 export async function selectAvailableModelAndEffort(
@@ -324,9 +322,8 @@ export async function selectAvailableModelAndEffort(
   const candidates=[{model,effort},...modelFallbacks(model,effort)];
   for (let index=0;index<candidates.length;index++) {
     const candidate=candidates[index]!;
-    const family=/^gpt-([\d.]+)-/.exec(candidate.model)?.[1];
-    if (family&&missingFamilies.has(family)&&candidate.model!=="gpt-5.6-luna") continue;
-    if (candidate.model==="gpt-5.6-luna"&&!capabilities?.models.some(option=>option.id===candidate.model)) continue;
+    const family=modelVersionFromId(candidate.model);
+    if (family&&missingFamilies.has(family)&&!capabilities?.models.some(option=>option.id===candidate.model&&option.family===null)) continue;
     signal?.throwIfAborted();
     if (index>0) { await verifyFallbackDestination?.(); await page.keyboard.press("Escape"); }
     try { return await selectModelAndEffort(page,candidate.model,candidate.effort,capabilities,signal,deferConfirmation); }
@@ -368,7 +365,7 @@ export async function assertSelectedModelAndEffort(
     if(confirmed.value!==confirmed.min+selected.effortIndex
       ||selected.selection.origin!==undefined&&confirmed.min!==selected.selection.origin)
       throw new BrowserCompanionError("ChatGPT did not retain the requested effort before Send","model_unavailable");
-    await assertChatGptModelFamily(menu, selected.family!, selected.effort, selected.effortIndex,0,signal);
+    await assertChatGptModelFamily(menu, selected.id, selected.effort, selected.effortIndex,0,signal);
   } finally {
     await page.keyboard.press("Escape");
   }

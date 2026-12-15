@@ -135,6 +135,7 @@ for(const [engineName,engine] of [['Chromium',chromium],['WebKit',webkit]])test(
   const models=[
    {id:'gpt-6-astra',label:'GPT-6 (Pro)',efforts:[{id:'max',label:'Pro',available:true}]},
    {id:'gpt-6-sol',label:'GPT-6',efforts:[{id:'high',label:'High',available:true}]},
+   {id:'gpt-7.1-terra',label:'GPT-7.1 Terra',efforts:[{id:'high',label:'High',available:true}]},
    {id:'gpt-5.6-sol',label:'GPT-5.6 Sol',efforts:[{id:'high',label:'High',available:true}]},
   ];
   const mutations=[];
@@ -154,11 +155,11 @@ for(const [engineName,engine] of [['Chromium',chromium],['WebKit',webkit]])test(
   await page.locator('.conversation').filter({hasText:'Saved Astra chat'}).click();
   const model=page.locator('#chat-host #automation-model'),effort=page.locator('#chat-host #automation-effort');
   await model.locator('option[value="gpt-6-sol"]').waitFor({state:'attached'});
-  assert.deepEqual(await model.locator('option').allTextContents(),['GPT-6 Astra','GPT-6 Sol','GPT-5.6 Sol']);
+  assert.deepEqual(await model.locator('option').allTextContents(),['GPT-6 Astra','GPT-6','GPT-7.1 Terra','GPT-5.6 Sol']);
   assert.equal(await model.inputValue(),'gpt-6-astra');assert.equal(await effort.inputValue(),'max');assert.equal(await effort.locator('option:checked').textContent(),'Pro');
   await page.getByRole('button',{name:'New chat',exact:true}).click();const dialog=page.getByRole('dialog',{name:'New chat'});
   await dialog.locator('#new-chat-model:enabled').waitFor();
-  assert.deepEqual(await dialog.getByLabel('ChatGPT model').locator('option').allTextContents(),['GPT-6 Astra','GPT-6 Sol','GPT-5.6 Sol']);
+  assert.deepEqual(await dialog.getByLabel('ChatGPT model').locator('option').allTextContents(),['GPT-6 Astra','GPT-6','GPT-7.1 Terra','GPT-5.6 Sol']);
   assert.equal(await dialog.getByLabel('Reasoning effort').inputValue(),'max');
   assert.deepEqual(mutations,['/api/new-chat'],'displaying names must not save a different model or effort');
  }finally{await browser.close();}
@@ -224,7 +225,9 @@ for(const [engineName,engine] of [['Chromium',chromium],['WebKit',webkit]])test(
  try {
   const page=await browser.newPage({viewport:{width:1280,height:900}});page.setDefaultTimeout(5000);await page.clock.install();
   const defaults={workDir:'/example',multiProject:true,port:3000,debug:false,worktrees:{mode:'auto',keepCount:15},agentChat:{automation:{enabled:false,requestBlockList:[]},notifications:{subagents:true,events:{completed:true,inputRequired:true,errors:true,offline:true}}},mcpServers:{example:{command:'example'}},openaiTunnels:[{tunnelId:'example'}]};
-  let document={workDir:'/projects',multiProject:true,port:3000,worktrees:{mode:'always',keepCount:5},agentChat:{automation:{enabled:true,requestBlockList:[]}},mcpServers:{local:{command:'fixture-tools'}},openaiTunnels:[]},revision=1;
+  const firstTunnel={tunnelId:'tunnel_first',apiKeyRef:'env:FIRST_FIXTURE_KEY'};
+  const secondTunnel={tunnelId:'tunnel_second',apiKeyRef:'env:SECOND_FIXTURE_KEY'};
+  let document={workDir:'/projects',multiProject:true,port:3000,worktrees:{mode:'always',keepCount:5},agentChat:{automation:{enabled:true,requestBlockList:[]}},mcpServers:{local:{command:'fixture-tools'}},openaiTunnels:[firstTunnel,secondTunnel]},revision=1;
   const writes=[],errors=[];let failSave=false,heldSave=null;
   page.on('pageerror',error=>errors.push(error.message));
   const snapshot=()=>({path:'/fixture/config.json',document,defaults,revision:String(revision),raw:JSON.stringify(document,null,2)});
@@ -278,6 +281,35 @@ for(const [engineName,engine] of [['Chromium',chromium],['WebKit',webkit]])test(
   await dialog.getByRole('button',{name:'Connections',exact:true}).click();
   const mcp=dialog.locator('[data-setting-row="mcpServers"]');assert.equal(await mcp.getByLabel('mcpServers',{exact:true}).isVisible(),false);
   const tunnels=dialog.locator('[data-setting-row="openaiTunnels"]');assert.equal(await tunnels.getByLabel('openaiTunnels',{exact:true}).evaluate(input=>input.tagName),'TEXTAREA');assert.equal(await tunnels.getByLabel('openaiTunnels',{exact:true}).isVisible(),false);
+  const firstToggle=tunnels.getByRole('checkbox',{name:'Enable tunnel tunnel_first',exact:true});
+  const secondToggle=tunnels.getByRole('checkbox',{name:'Enable tunnel tunnel_second',exact:true});
+  const firstName=tunnels.getByRole('textbox',{name:'Tunnel name for tunnel_first',exact:true});
+  await firstName.fill('Work');
+  await page.clock.fastForward(700);
+  await dialog.getByText('Saved. Restart Codexify to apply changes.',{exact:true}).waitFor();
+  const namedFirst={...firstTunnel,name:'Work'};
+  assert.deepEqual(document.openaiTunnels,[namedFirst,secondTunnel]);
+  await dialog.getByRole('button',{name:'General',exact:true}).click();
+  await dialog.getByRole('button',{name:'Connections',exact:true}).click();
+  assert.equal(await firstName.inputValue(),'Work');
+  assert.equal(await firstToggle.isChecked(),true);
+  await firstToggle.uncheck();await page.clock.fastForward(700);
+  await dialog.getByText('Saved. Restart Codexify to apply changes.',{exact:true}).waitFor();
+  assert.deepEqual(document.openaiTunnels,[{...namedFirst,enabled:false},secondTunnel]);
+  assert.equal(await secondToggle.isChecked(),true);
+  await tunnels.getByRole('button',{name:'Edit configuration'}).click();
+  const tunnelEditor=tunnels.getByLabel('openaiTunnels',{exact:true});
+  assert.deepEqual(JSON.parse(await tunnelEditor.inputValue()),document.openaiTunnels);
+  await tunnelEditor.fill('[{broken');
+  assert.equal(await firstToggle.isDisabled(),true);
+  await tunnelEditor.fill(JSON.stringify(document.openaiTunnels));
+  await firstToggle.check();await page.clock.fastForward(700);
+  await dialog.getByText('Saved. Restart Codexify to apply changes.',{exact:true}).waitFor();
+  assert.deepEqual(document.openaiTunnels,[{...namedFirst,enabled:true},secondTunnel]);
+  await firstName.fill('');
+  await page.clock.fastForward(700);
+  await dialog.getByText('Saved. Restart Codexify to apply changes.',{exact:true}).waitFor();
+  assert.deepEqual(document.openaiTunnels,[{...firstTunnel,enabled:true},secondTunnel]);
   await mcp.getByRole('button',{name:'Edit configuration'}).click();await mcp.getByLabel('mcpServers',{exact:true}).fill('{broken');
   await dialog.getByRole('button',{name:'Restart Codexify',exact:true}).click();await dialog.getByText('Fix the highlighted settings before restarting.',{exact:true}).waitFor();
   await dialog.getByRole('button',{name:'General',exact:true}).click();await dialog.getByRole('button',{name:'Connections',exact:true}).click();

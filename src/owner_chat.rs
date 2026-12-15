@@ -982,7 +982,9 @@ async fn chat_state(
     let mut page = serde_json::to_value(page).expect("chat page");
     let queued = chat.queued_messages().await.map_err(internal_error)?;
     let summary = chat.owner_summary().await.map_err(internal_error)?;
-    page["wake_status"] = json!(wake::status(
+    let now = crate::markdown_chat::now_ms();
+    let hold = breaker_hold_for_state(&state, &automation, now);
+    page["wake_status"] = json!(wake::status_with_hold(
         &automation,
         &wake::Activity::from(&summary)
             .with_offline_timeout(state.config.markdown_chat.offline_after_ms()),
@@ -990,7 +992,8 @@ async fn chat_state(
             .await
             .map_err(internal_error)?,
         state.config.markdown_chat.automation.enabled,
-        crate::markdown_chat::now_ms()
+        now,
+        hold.as_ref(),
     ));
     page["queued_messages"] = serde_json::to_value(queued).expect("queued messages");
     page["input_required"] = json!(chat.queue_input_required().await.map_err(internal_error)?);
@@ -1081,8 +1084,24 @@ async fn automation_state(State(state): State<OwnerState>, Path(id): Path<String
             .map(|(position, total)| json!({"position": position, "total": total})),
         None => None,
     };
+    let (companion, catalog) = browser_snapshot(&state).await;
+    let now = crate::markdown_chat::now_ms();
+    let hold = breaker_hold_for_state(&state, &automation, now);
+    let wake = wake::status_with_hold(
+        &automation,
+        &wake::Activity::from(&summary)
+            .with_offline_timeout(state.config.markdown_chat.offline_after_ms()),
+        context
+            .chat
+            .has_wakeable_queued_messages()
+            .await
+            .map_err(internal_error)?,
+        true,
+        now,
+        hold.as_ref(),
+    );
     let mut public_action = serde_json::to_value(&automation.action).map_err(internal_error)?;
-    let retry_mode = automation.retry_mode().or_else(|| {
+    let mut retry_mode = automation.retry_mode().or_else(|| {
         (automation.action.status == crate::agent_automation::AutomationActionStatus::Interference
             && automation.action.kind
                 != Some(crate::agent_automation::AutomationActionKind::PairVerify)
@@ -1094,6 +1113,23 @@ async fn automation_state(State(state): State<OwnerState>, Path(id): Path<String
             }))
         .then_some("retry")
     });
+    let waiting_send = wake
+        .as_ref()
+        .filter(|w| w.phase() == "waiting")
+        .and_then(|w| {
+            w.sent_at_ms().map(|sent_at_ms| {
+                if retry_mode.is_none()
+                    && now.saturating_sub(sent_at_ms) >= 60_000
+                    && automation.can_continue_unanswered_goal()
+                {
+                    retry_mode = Some("continue_goal");
+                }
+                json!({
+                    "sentAtMs": sent_at_ms,
+                    "retryAtMs": w.next_retry_at_ms()
+                })
+            })
+        });
     public_action["retryMode"] = json!(retry_mode);
     public_action["canRunNow"] = json!(automation.can_run_queued_now());
     public_action["automaticRetriesEnabled"] = json!(automation.automatic_retries_enabled);
@@ -1125,19 +1161,6 @@ async fn automation_state(State(state): State<OwnerState>, Path(id): Path<String
     {
         public_action["lastError"] = json!(message);
     }
-    let (companion, catalog) = browser_snapshot(&state).await;
-    let wake = wake::status(
-        &automation,
-        &wake::Activity::from(&summary)
-            .with_offline_timeout(state.config.markdown_chat.offline_after_ms()),
-        context
-            .chat
-            .has_wakeable_queued_messages()
-            .await
-            .map_err(internal_error)?,
-        true,
-        crate::markdown_chat::now_ms(),
-    );
     let available_at = if automation.action.status
         == crate::agent_automation::AutomationActionStatus::Queued
         && automation.action.kind != Some(crate::agent_automation::AutomationActionKind::PairVerify)
@@ -1182,6 +1205,11 @@ async fn automation_state(State(state): State<OwnerState>, Path(id): Path<String
         "queue": queue,
         "wake": wake,
         "waitUntilMs": available_at,
+        "waitingSend": waiting_send,
+        "activityHold": hold.as_ref().map(|hold| json!({
+            "untilMs": hold.until_ms,
+            "reason": hold.reason
+        })),
         "companion": companion,
         "catalog": catalog,
         "presence": {
@@ -1845,6 +1873,18 @@ fn public_pairing(pairing: &crate::agent_automation::PairingState, owner_generat
     })
 }
 
+fn breaker_hold_for_state(
+    state: &OwnerState,
+    automation: &crate::agent_automation::AutomationTaskState,
+    now_ms: u64,
+) -> Option<wake::BreakerHold> {
+    let (until_ms, reason) = state
+        .automation
+        .as_ref()?
+        .activity_hold_for_state(automation, now_ms)?;
+    Some(wake::BreakerHold { until_ms, reason })
+}
+
 async fn wake_status_for_chat(
     state: &OwnerState,
     located: &LocatedChat,
@@ -1859,13 +1899,16 @@ async fn wake_status_for_chat(
         .ok()?;
     let summary = chat.owner_summary().await.ok()?;
     let queued = chat.has_wakeable_queued_messages().await.ok()?;
-    wake::status(
+    let now = crate::markdown_chat::now_ms();
+    let hold = breaker_hold_for_state(state, &automation, now);
+    wake::status_with_hold(
         &automation,
         &wake::Activity::from(&summary)
             .with_offline_timeout(state.config.markdown_chat.offline_after_ms()),
         queued,
         true,
-        crate::markdown_chat::now_ms(),
+        now,
+        hold.as_ref(),
     )
 }
 

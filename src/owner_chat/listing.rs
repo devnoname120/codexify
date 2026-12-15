@@ -26,18 +26,25 @@ pub(super) async fn read_chats(
     chats: Vec<LocatedChat>,
     groups: ProjectGroups,
 ) -> ListingResult<Vec<ChatListing>> {
+    let activity = Arc::new(
+        state
+            .automation
+            .as_ref()
+            .map(|supervisor| supervisor.activity_snapshot(crate::markdown_chat::now_ms())),
+    );
     let state = Arc::new(state);
     let groups = Arc::new(groups);
     read_bounded(chats, move |located| {
         let state = state.clone();
         let groups = groups.clone();
+        let activity = activity.clone();
         async move {
             let path = located.work_dir.as_ref().unwrap_or(&located.state_root);
             let group = groups
                 .get(path)
                 .cloned()
                 .ok_or_else(|| internal_error("Chat project group is unavailable"))?;
-            read_chat(&state, located, group).await
+            read_chat(&state, located, group, activity.as_ref().as_ref()).await
         }
     })
     .await
@@ -71,6 +78,7 @@ async fn read_chat(
     state: &OwnerState,
     located: LocatedChat,
     project_group: ProjectGroup,
+    activity_snapshot: Option<&crate::agent_automation::ActivitySnapshot>,
 ) -> ListingResult<ChatListing> {
     let chat = state
         .chats
@@ -173,7 +181,19 @@ async fn read_chat(
     } else {
         false
     };
-    let automation_wake = wake::status(&automation, &wake_activity, pending_queue, enabled, now);
+    let hold = activity_snapshot
+        .and_then(|snapshot| {
+            crate::agent_automation::state_activity_hold(&automation, snapshot, now)
+        })
+        .map(|(until_ms, reason)| wake::BreakerHold { until_ms, reason });
+    let automation_wake = wake::status_with_hold(
+        &automation,
+        &wake_activity,
+        pending_queue,
+        enabled,
+        now,
+        hold.as_ref(),
+    );
     let agent_team = (automation.agents.parent_task_key.is_some()
         || !automation.agents.children.is_empty()).then(|| json!({
             "taskKey":team_task_key,

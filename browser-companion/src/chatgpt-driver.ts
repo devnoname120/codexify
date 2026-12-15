@@ -15,9 +15,9 @@ import {inspectPresentation} from "./presentation";
 import {observeSubmissionNetwork,submissionTracingEnabled} from "./submission-network";
 import {stopControls,END_TURN_CONTROL_NAME,traceStopControls} from "./stop-controls";
 import type { BrowserDriver, DriverExecution, BrowserStepRunner, StopProgressStep } from "./browser-window";
-import { activeComposer, composerText, ensureEmptyOwnedComposer, insertExactPrompt, isPairingVerificationDraft, isAutomationGoalDraft, uniqueSendButton } from "./composer";
+import { activeComposer, composerText, ensureEmptyOwnedComposer, insertExactPrompt, isPairingVerificationDraft, uniqueSendButton } from "./composer";
 import { clearComposerState, connectorIsSelected, ConnectorMenuUnavailableError, SELECTED_CONNECTOR_SELECTOR, selectConnector, type SelectedConnector } from "./connector-selection";
-import { asCompanionError, BrowserCompanionError,ModelOptionUnavailableError, CONVERSATION_UNAVAILABLE_MESSAGE, ConversationCooldownError, browserStage } from "./errors";
+import { asCompanionError, BrowserCompanionError,ModelOptionUnavailableError, ConversationCooldownError, browserStage } from "./errors";
 import { uiLabelPattern } from "./ui-localization";
 import { assertSelectedModelAndEffort, selectAvailableModelAndEffort } from "./model-selection";
 import { selectPairingMedium, type PairingMediumSelection } from "./pairing-model";
@@ -38,7 +38,7 @@ export interface SingleBrowserSurface {
   setPresentationStyle?(css:string,signal?:AbortSignal):Promise<unknown>;
   readonly requireSubmissionNetworkProof?:boolean;
   page(): Promise<Page>;
-  navigate(url: string, signal?: AbortSignal): Promise<Page>;
+  navigate(url: string, signal?: AbortSignal, options?:{waitUntil:"commit"}): Promise<Page>;
   reveal(): Promise<void>;
   beginAction(): Promise<void>;
   endAction(): Promise<void>;
@@ -80,10 +80,8 @@ async function conversationLimitAfterRejection(page:Page,error:unknown,signal:Ab
   }while(true);
 }
 
-async function clearExistingDraft(page:Page,signal?:AbortSignal,expectedText?:string):Promise<Locator> {
+async function clearExistingDraft(page:Page,signal?:AbortSignal,verifyTarget?:()=>Promise<void>):Promise<Locator> {
   const composer=await activeComposer(page,30_000,signal);
-  if(expectedText!==undefined && await composerText(composer)!==expectedText)
-    throw new BrowserCompanionError('ChatGPT draft was edited during automatic recovery','external_interference');
   const hasDraft=await composer.evaluate(element=>{
     if(element instanceof HTMLTextAreaElement||element instanceof HTMLInputElement)return element.value.length>0;
     const clone=element.cloneNode(true) as HTMLElement;
@@ -91,6 +89,7 @@ async function clearExistingDraft(page:Page,signal?:AbortSignal,expectedText?:st
     return (clone.textContent??'').length>0;
   });
   if(!hasDraft)return composer;
+  await verifyTarget?.();
   signal?.throwIfAborted();
   await clearComposerState(page,"",signal);
   return activeComposer(page,30_000,signal);
@@ -142,7 +141,7 @@ export async function stopLingeringResponse(
   signal: AbortSignal,
   expected: { canonicalUrl:string; accountFingerprint:string },
   emit: DriverExecution["emit"],
-  options:{mayReload?:boolean;budgetMs?:number}={},
+  options:{mayReload?:boolean;budgetMs?:number;clearDraft?:()=>Promise<Locator>}={},
 ): Promise<void> {
   if (signal.aborted) throw new DOMException("Browser action aborted", "AbortError");
   const assertTarget = async () => {
@@ -158,7 +157,12 @@ export async function stopLingeringResponse(
     }
     signal.throwIfAborted();
   };
-  await ensureEmptyOwnedComposer(await activeComposer(page,1_500,signal));
+  const prepareComposer = async (timeoutMs:number, preparationSignal:AbortSignal) => {
+    preparationSignal.throwIfAborted();
+    if (options.clearDraft) await options.clearDraft();
+    else await ensureEmptyOwnedComposer(await activeComposer(page,timeoutMs,preparationSignal));
+  };
+  await prepareComposer(1_500,signal);
   const idleSettleMs=1_500;
   const initiallyIdleAt=Date.now();
   // A hydrated composer can precede Work's End turn control by over a second.
@@ -264,7 +268,7 @@ export async function stopLingeringResponse(
       }
       await waitForStopped();
       await assertTarget();
-      await ensureEmptyOwnedComposer(await activeComposer(page,timeout(1_000),boundedSignal));
+      await prepareComposer(timeout(1_000),boundedSignal);
       emit({type:"stop_progress",step:"complete"});
       return;
     } catch (error) {
@@ -284,7 +288,8 @@ export async function stopLingeringResponse(
         lastError = error;
         break;
       }
-      await ensureEmptyOwnedComposer(composer);
+      if (options.clearDraft) await options.clearDraft();
+      else await ensureEmptyOwnedComposer(composer);
       try {
         emit({type:"stop_progress",step:"recovery"});
         await navigatePage(page,page.url(),{reload:true,timeout:timeout(10_000),signal:boundedSignal});
@@ -313,18 +318,20 @@ async function exactConversationPage(
 ): Promise<{ page:Page; canonicalUrl:string }> {
   validateChatGptConversationUrl(requestedUrl);
   validateChatGptConversationUrl(expectedUrl);
+  const expected = canonicalChatGptConversationUrl(expectedUrl);
+  const isExpected = (candidate:Page) => {
+    try {return canonicalChatGptConversationUrl(candidate.url())===expected;}
+    catch {return false;}
+  };
   let page = await surface.page();
-  let sameConversation=false;
-  try {sameConversation=canonicalChatGptConversationUrl(page.url())===canonicalChatGptConversationUrl(expectedUrl);}catch{}
-  if(!sameConversation) {
-    try {page=await surface.navigate(requestedUrl,signal);}
+  if(!isExpected(page)) {
+    // Wait for the main document. The composer and account are verified separately.
+    try {page=await surface.navigate(requestedUrl,signal,{waitUntil:"commit"});}
     catch(error) {
       signal?.throwIfAborted();
       if(!(error instanceof Error&&error.name==='TimeoutError'))throw error;
       const rendered=await surface.page();
-      let expectedConversation=false;
-      try {expectedConversation=canonicalChatGptConversationUrl(rendered.url())===canonicalChatGptConversationUrl(expectedUrl);}catch{}
-      if(!expectedConversation)throw error;
+      if(!isExpected(rendered))throw error;
       // A delayed page lifecycle event can time out after the thread and its
       // editor have rendered. Prove the exact target's composer is usable,
       // then continue through the normal account, draft and Send checks.
@@ -352,14 +359,14 @@ async function exactConversationPage(
     }
     if(recoveryNeeded){
       // A known load or sign-in failure needs one deliberate recovery load.
-      await navigatePage(page,requestedUrl,{signal,reload:page.url()===requestedUrl});
+      await navigatePage(page,requestedUrl,{signal,reload:page.url()===requestedUrl,waitUntil:"commit"});
     }
   }
   progress?.("document_loaded");
   await waitForConversationComposer(page,signal);
   progress?.("editor_ready");
   const canonicalUrl = canonicalChatGptConversationUrl(page.url());
-  if (canonicalUrl !== canonicalChatGptConversationUrl(expectedUrl)) {
+  if (canonicalUrl !== expected) {
     throw new BrowserCompanionError(
       "ChatGPT navigated to a different conversation than the explicitly paired URL",
       "conversation_unavailable",
@@ -603,9 +610,7 @@ export class ChatGptBrowserDriver implements BrowserDriver {
     trace('waiting for setup composer');
     await waitForConversationComposer(page,signal);
     const capabilities = await browserStage("capability_discovery","ChatGPT capability discovery failed",()=>detectChatGptAccountCapabilities(page,{signal,onProgress:trace}));
-    const planKind = this.planCache?.plan.accountFingerprint === account.fingerprint&&this.planCache.planType===account.planType
-      ? this.planCache.plan.kind : classifyPlan(account.planType).kind;
-    const catalog = buildCapabilityCatalog(capabilities, account.fingerprint, this.build, planKind);
+    const catalog = buildCapabilityCatalog(capabilities, account.fingerprint, this.build);
     this.capabilitiesCache = { accountFingerprint:account.fingerprint,planType:account.planType,observedAtMs:Date.now(),capabilities,catalog };
     trace('setup ready');
     return catalog;
@@ -651,12 +656,18 @@ export class ChatGptBrowserDriver implements BrowserDriver {
       const failure=asCompanionError(error);
       throw new BrowserCompanionError(`${label}: ${failure.message}`,failure.code,{cause:error});
     });
-    const appId=await step("Identify connector",async(page,account,signal)=>{
+    const identify=()=>step("Identify connector",async(page,account,signal)=>{
       const cached=this.connectorApps.get(account.fingerprint,name);
       if(cached)return cached;
       const discovered=await observedConnectorApp(page,name,signal)??await this.withMaintenancePage(page,account,main=>identifyConnectorApp(main,name,account.fingerprint,signal),signal);
       this.connectorApps.remember(account.fingerprint,name,discovered);return discovered;
     },false);
+    const appId=await identify().catch(error=>{
+      if(!(error instanceof BrowserCompanionError)||error.code!=="editor_unavailable")throw error;
+      // Identification can be retried before any permission write or Refresh click.
+      signal?.throwIfAborted();
+      return identify();
+    });
     if(this.pendingRefresh)throw new BrowserCompanionError("Browser companion is busy with a connector refresh");
     let originalUrl!:string;
     let pending:{page:Page;url:string;account:ChatGptAccount}|undefined;
@@ -885,9 +896,23 @@ export class ChatGptBrowserDriver implements BrowserDriver {
           throw new BrowserCompanionError("Turn handoff is not complete; continuation was not sent","external_interference");
         }
       };
+      const clearSendDraft = () => clearExistingDraft(page, execution.signal, async () => {
+        await verifyHandoff();
+        if (creating) await assertNewChatDraft(page, execution.request.url === "https://chatgpt.com/new" ? null : execution.request.url);
+        else if (canonicalChatGptConversationUrl(page.url()) !== canonicalUrl) {
+          throw new BrowserCompanionError("ChatGPT changed conversations before draft cleanup", "conversation_unavailable");
+        }
+        if ((await readChatGptAccount(page, execution.signal)).fingerprint !== account.fingerprint) {
+          throw new BrowserCompanionError("ChatGPT account changed before draft cleanup", "authentication_required");
+        }
+        await throwIfConversationApproval(page);
+      });
       const canStopPrevious = execution.request.prompt.kind !== "pair_verify" && !creating && !renewal;
       const stopPrevious = async () => {
-        if (canStopPrevious) await stopLingeringResponse(page, execution.signal, { canonicalUrl, accountFingerprint:account.fingerprint }, execution.emit);
+        if (canStopPrevious) {
+          await stopLingeringResponse(page, execution.signal, { canonicalUrl, accountFingerprint:account.fingerprint }, execution.emit,
+            {clearDraft:clearSendDraft});
+        }
       };
       const prepareBeforeSend = async <T>(operation:()=>Promise<T>):Promise<T> => {
         await stopPrevious();
@@ -902,21 +927,6 @@ export class ChatGptBrowserDriver implements BrowserDriver {
         }
       };
       await verifyHandoff();
-      if (execution.request.prompt.kind === "pair_verify") await this.replacePairingDraft(execution.request);
-      if(this.recoveryEnhancements && !creating && execution.request.prompt.kind!=='pair_verify'){
-        const draft=await composerText(await activeComposer(page,3_000,execution.signal));
-        const staleConnectorQuery=draft.trim()===`@${execution.request.connectorName}`;
-        const ownedUnsent=this.draftRecovery.recoverable(account.fingerprint,canonicalUrl,draft);
-        const ownedHandoffDraft=Boolean(renewal&&this.draftRecovery.recoverableHandoffDraft(account.fingerprint,canonicalUrl,draft));
-        if(draft && ((!renewal&&isAutomationGoalDraft(draft))||staleConnectorQuery||ownedUnsent||ownedHandoffDraft)){
-          // This fresh native request has not clicked Send. A previous browser
-          // deadline/restart can leave fixed goal-control prose behind; its exact
-          // identity is recoverable without discarding user text or replaying a batch.
-          if(ownedHandoffDraft)await verifyHandoff();
-          await clearExistingDraft(page,execution.signal,draft);
-          console.warn(`[composer-recovery] reclaimed ${ownedUnsent?'confirmed unsent draft':staleConnectorQuery?'connector query':'fixed automation goal draft'} chars=${draft.length}`);
-        }
-      }
       if (canStopPrevious) {
         // Offline actions are dispatched after tool-call inactivity. Stop only
         // while preparing this send; ongoing conversations need no observation.
@@ -926,14 +936,10 @@ export class ChatGptBrowserDriver implements BrowserDriver {
         if (canonicalChatGptConversationUrl(page.url()) !== canonicalUrl) {
           throw new BrowserCompanionError("ChatGPT changed conversations while stopping the previous response", "conversation_unavailable");
         }
-      } else if(creating||execution.request.prompt.kind==="pair_verify") {
-        await clearExistingDraft(page,execution.signal);
       }
       const cache = this.capabilitiesCache;
-      step("checking draft");
-      if(!creating&&execution.request.prompt.kind!=="pair_verify")
-        await prepareBeforeSend(async()=>ensureEmptyOwnedComposer(await activeComposer(page,3_000,execution.signal)));
-      else await clearExistingDraft(page,execution.signal);
+      step("clearing any existing draft");
+      await clearSendDraft();
       execution.emit({ type:"composer_ready" });
       const verifyFallbackDestination=async()=>{
         execution.signal.throwIfAborted();
@@ -957,7 +963,8 @@ export class ChatGptBrowserDriver implements BrowserDriver {
         await page.keyboard.press("Escape");
         await refreshConversationEditor(page,canonicalUrl,account.fingerprint,execution.signal,
           recoveryStep=>execution.emit({type:"editor_recovery",step:recoveryStep}),
-          creating?{projectUrl:execution.request.url==="https://chatgpt.com/new"?null:execution.request.url}:undefined);
+          creating?{projectUrl:execution.request.url==="https://chatgpt.com/new"?null:execution.request.url}:undefined,
+          clearSendDraft);
         if(creating){canonicalUrl=page.url();restoreUrl=canonicalUrl;}
         if(creating||execution.request.prompt.kind==="pair_verify")pairingSelection=await selectPairingMedium(page,execution.signal);
         await verifyHandoff();
@@ -1025,14 +1032,24 @@ export class ChatGptBrowserDriver implements BrowserDriver {
         // Stop before inserting our prompt; preserve that selected UI in place.
         step("stopping late previous response");
         await stopLingeringResponse(page,execution.signal,{canonicalUrl,accountFingerprint:account.fingerprint},execution.emit,
-          {mayReload:false,budgetMs:20_000});
+          {mayReload:false,budgetMs:20_000,clearDraft:clearSendDraft});
       }
       let baseline = await captureSubmissionBaseline(page, execution.renderedPrompt, execution.signal,{allowCreatedConversation:creating});
       this.draftRecovery.prepare(account.fingerprint,canonicalUrl,execution.request.actionId,execution.renderedPrompt);
       insertionAttempted = true;
       step("inserting prompt");
-      const preparedComposer=selectedConnector?.composer ?? await activeComposer(page,30_000,execution.signal);
-      try {await prepareBeforeSend(()=>insertExactPrompt(preparedComposer, execution.renderedPrompt));}
+      let preparedComposer:Locator;
+      try {
+        preparedComposer=await prepareBeforeSend(async()=>{
+          let composer=await clearSendDraft();
+          if(selectedConnector && !await connectorMatches(composer)){
+            selectedConnector=await selectConnector(page,execution.request.connectorName,execution.signal);
+            composer=selectedConnector.composer;
+          }
+          await insertExactPrompt(composer,execution.renderedPrompt);
+          return composer;
+        });
+      }
       catch(error){
         execution.signal.throwIfAborted();
         await throwIfConversationApproval(page);
@@ -1101,7 +1118,7 @@ export class ChatGptBrowserDriver implements BrowserDriver {
         if(await generationRunning(page))throw new BrowserCompanionError("ChatGPT's previous turn is still running; the continuation was not sent","editor_unavailable");
       }
       if(this.surface.requireSubmissionNetworkProof)submissionNetwork=observeSubmissionNetwork(page,{
-        allowSteering:['offline_chat','offline_combined'].includes(execution.request.prompt.kind),
+        allowSteering:['offline_chat','offline_combined','offline_goal'].includes(execution.request.prompt.kind),
         recoverOversizedContinuation:['offline_goal','task_continuation','turn_renewal'].includes(execution.request.prompt.kind)
           && Buffer.byteLength(execution.renderedPrompt,'utf8')<=16*1024,
       });
@@ -1180,19 +1197,6 @@ export class ChatGptBrowserDriver implements BrowserDriver {
       }
       if(ownedPage&&error instanceof BrowserCompanionError&&error.message.includes("routed the message into the previous turn")) {
         await traceStopControls(ownedPage,"unexpected-steer");
-        if(this.recoveryEnhancements && execution.request.prompt.kind==="offline_goal") {
-          // A stale backend turn may expose Stop only after a steering request.
-          // End that turn through its verified UI, but retain the ambiguous send:
-          // no reload, draft clearing, acceptance claim, or same-action resend.
-          try {
-            await settleSubmission();
-            await stopLingeringResponse(ownedPage,execution.signal,{
-              canonicalUrl:canonicalChatGptConversationUrl(execution.request.expectedUrl),
-              accountFingerprint:execution.request.expectedAccountFingerprint,
-            },event=>{if(event.type==="stop_progress")execution.emit(event);},{mayReload:false,budgetMs:20_000});
-            await traceStopControls(ownedPage,"after-steer-stop");
-          } catch { /* Preserve the original uncertain-send result. */ }
-        }
       }
       if (submissionTracingEnabled()) {
         const details=(error instanceof AggregateError?error.errors:[error]).map(failure=>{
@@ -1245,9 +1249,8 @@ export class ChatGptBrowserDriver implements BrowserDriver {
         throw new BrowserCompanionError(error.message, error.code, { sendAccepted:true, cause:error });
       }
       if(!sendActivated && submissionStep==="loading conversation" && execution.request.prompt.kind!=="create_chat"
-        && ((error instanceof Error && error.name==="TimeoutError")
-          || (error instanceof BrowserCompanionError && error.code==="editor_unavailable"))) {
-        throw new BrowserCompanionError(CONVERSATION_UNAVAILABLE_MESSAGE,"conversation_unavailable",{cause:error});
+        && error instanceof Error && error.name==="TimeoutError") {
+        throw new BrowserCompanionError("ChatGPT did not open the conversation in time. No message was sent.","editor_unavailable",{cause:error});
       }
       throw error;
     } finally {

@@ -308,12 +308,24 @@ each entry requires `tunnelId` and `apiKeyRef` and can also have its own
 `clientPath` and `organizationId`. `openaiTunnel` and `openaiTunnels` are
 mutually exclusive, and `--openai-tunnel-*` overrides apply only to the legacy
 single-tunnel form. Existing single-tunnel configs need no migration or rewrite.
+Each entry, including `openaiTunnel`, defaults to enabled. To keep a tunnel
+saved without connecting it, uncheck it under **Settings → Connections** or set
+`"enabled": false` in its JSON object, then restart Codexify. Re-enable it the
+same way. The tunnel ID and credential reference stay saved.
+
+Use the optional name field in **Settings → Connections** to label a saved
+tunnel. You can also set `"name": "Work"` in the tunnel's JSON object. Names
+change the Settings display immediately and leave the tunnel connection intact.
+
 All connected accounts share this server's tools, project access, and chat
 storage; the tunnels are not an account-isolation boundary. One unhealthy tunnel
 is retried independently while healthy tunnels keep working. `/health` is ready
-when at least one configured tunnel is ready; it becomes unhealthy if none are.
+when at least one enabled tunnel is ready. When all saved tunnels are disabled,
+the local service is ready and the MCP listener remains authenticated and bound
+to loopback.
 In list mode, `/health` also reports `tunnelsReady` and `tunnelsConfigured`
-so partial availability is visible without inspecting logs. Service logs label
+for enabled tunnels so partial availability is visible without inspecting logs.
+Service logs label
 individual tunnel clients `#1`, `#2`, and so on in configuration order without
 printing their IDs or credentials. Each client has its own bounded restart
 breaker; if one exhausts it, restart the service after fixing that entry while
@@ -2189,7 +2201,9 @@ hold also applies when cancellation or an error follows a possibly accepted Send
 so another action cannot interrupt its pending network request. ChatGPT's Stop
 button and response lifetime do not hold the browser queue. Account and connector maintenance reuse
 the existing tab and restore its original URL, even while ChatGPT is responding.
-User drafts remain protected.
+Managed sends clear any existing draft in the verified destination before
+inserting the queued message. The companion checks the exact inserted text
+before sending.
 
 Retries of conversation-load or sign-in failures deliberately reload an
 already-open target conversation once. Sign-in recovery verifies authentication
@@ -2227,8 +2241,8 @@ control is initially visible, so delayed Work controls and brief rerenders do
 not send a continuation into the old turn. Disabled Stop controls can enable
 within an **eight-second** click window. The account and conversation are
 rechecked after stopping, and a control appearing during model/app preparation
-is stopped before prompt insertion. Recovery preserves existing drafts and
-requires an empty composer before its one bounded reload; cancelled actions
+is stopped before prompt insertion. Managed sends clear existing drafts before
+Stop recovery and its one bounded reload. Cancelled actions
 never insert or send the next prompt.
 
 Every browser UI operation has a **30-second inactivity deadline**. Verified

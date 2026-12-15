@@ -449,3 +449,79 @@ for(const [name,engine]of [['Chromium',chromium],['WebKit',webkit]])test(`${name
   assert.deepEqual(errors,[]);
  }finally{await browser.close();}
 });
+
+for(const [name,engine]of [['Chromium',chromium],['WebKit',webkit]])test(`${name}: active-goal queued wake held by activity guard shows reason, live countdown, and working Do now`,{timeout:30000},async()=>{
+ const browser=await engine.launch(),page=await browser.newPage({viewport:{width:1280,height:820}});page.setDefaultTimeout(5000);
+ const id='a'.repeat(64),base=Date.now(),errors=[],writes=[];
+ let serverNow=base,holdUntil=base+125000;
+ let action={id:'held-worker-action',kind:'offline_goal',status:'queued',sendAccepted:false,canRunNow:true,lastError:null,retryMode:null};
+ const goal={revision:1,status:'active',markdown:'Reconstruct HOTD2',turnCount:1};
+ try{
+  await page.clock.install({time:base+3600000});page.on('pageerror',error=>errors.push(error.message));
+  await routeOwner(page,origin+'/**',async route=>{
+   const req=route.request(),path=new URL(req.url()).pathname;
+   if(path==='/')return route.fulfill({contentType:'text/html',body:ownerHtml});
+   if(path==='/api/global')return route.fulfill({json:{version:'2.5.0',settingsAvailable:false}});
+   if(path==='/api/analytics/extras')return route.fulfill({status:503});
+   if(path==='/api/chats')return route.fulfill({json:{chats:[{id,title:'HOTD2 Recon',workspace:'vita-ports',goal,automationWake:{phase:'paused',label:'Paused · activity guard',description:'Automatic wakes paused',untilMs:holdUntil},lastEntryAtMs:base,lastEntryEnd:0,totalToolCalls:3}],automationEnabled:true,serverTimeMs:serverNow}});
+   if(req.method()!=='GET'){
+    writes.push(path);
+    if(path.endsWith('/action/now'))action={...action,bypassConversationCooldown:true};
+    return route.fulfill({json:{action}});
+   }
+   if(path.endsWith('/automation'))return route.fulfill({json:{enabled:true,goal,action,queue:{position:1,total:4},activityHold:{untilMs:holdUntil,reason:'60 worker turns in 10 minutes reached the limit of 60'},wake:{phase:'paused',label:'Paused · activity guard',description:'Automatic wakes paused',untilMs:holdUntil},pairing:{status:'verified'},catalog:{models:[]},companion:{authenticated:true,status:'idle'},presence:{},serverTimeMs:serverNow}});
+   return route.fulfill({json:{_meta:{[META]:{chat_file:'/fixture/CHAT.md',revision:'0',delivered_through:0,read_through:0,total_tool_calls:3,server_time_ms:serverNow,messages:[],has_more:false}}}});
+  });
+  await page.goto(`${origin}/?chat=${id}#activity-guard-token`);
+  const host=page.locator('#chat-host'),notice=host.locator('#automation-error');
+  await notice.getByText(/Paused by activity guard|paused by activity guard/i).waitFor();
+  assert.match(await notice.textContent(),/60 worker turns in 10 minutes reached the limit of 60/);
+  assert.match(await notice.textContent(),/Resumes in 2m 5s \(position in queue: 1\)\./);
+  const doNow=host.getByRole('button',{name:'Do now',exact:true});
+  assert(await doNow.isVisible());
+  assert.match(await doNow.getAttribute('title'),/bypass the automatic activity guard/);
+  serverNow+=1000;await page.clock.fastForward(1000);
+  await notice.getByText(/Resumes in 2m 4s/).waitFor();
+  await doNow.click();
+  await notice.waitFor({state:'hidden'});
+  assert.deepEqual(writes,[`/api/chats/${id}/automation/action/now`]);
+  assert.deepEqual(errors,[]);
+ }finally{await browser.close();}
+});
+
+for(const [name,engine]of [['Chromium',chromium],['WebKit',webkit]])test(`${name}: unanswered accepted goal wake shows elapsed wait, retry countdown, and Continue`,{timeout:30000},async()=>{
+ const browser=await engine.launch(),page=await browser.newPage({viewport:{width:1280,height:820}});page.setDefaultTimeout(5000);
+ const id='b'.repeat(64),base=Date.now(),errors=[],writes=[];
+ let serverNow=base,sentAt=base-90_000,retryAt=base+330_000;
+ let action={id:'waiting-goal-action',kind:'offline_goal',status:'idle',sendAccepted:true,canRunNow:false,lastError:null,retryMode:'continue_goal'};
+ const goal={revision:1,status:'active',markdown:'Audit MVC2',turnCount:4};
+ try{
+  await page.clock.install({time:base+3600000});page.on('pageerror',error=>errors.push(error.message));
+  await routeOwner(page,origin+'/**',async route=>{
+   const req=route.request(),path=new URL(req.url()).pathname;
+   if(path==='/')return route.fulfill({contentType:'text/html',body:ownerHtml});
+   if(path==='/api/global')return route.fulfill({json:{version:'2.5.0',settingsAvailable:false}});
+   if(path==='/api/analytics/extras')return route.fulfill({status:503});
+   if(path==='/api/chats')return route.fulfill({json:{chats:[{id,title:'MVC2 Spec Review',workspace:'vita-ports',goal,automationWake:{phase:'waiting',label:'Sent · waiting (1m)',description:'Waiting',sentAtMs:sentAt,nextRetryAtMs:retryAt},lastEntryAtMs:base-600_000,lastEntryEnd:0,totalToolCalls:5}],automationEnabled:true,serverTimeMs:serverNow}});
+   if(req.method()!=='GET'){
+    writes.push(path);
+    if(path.endsWith('/action/retry'))action={...action,status:'queued',sendAccepted:false,canRunNow:true,retryMode:null};
+    return route.fulfill({json:{action}});
+   }
+   if(path.endsWith('/automation'))return route.fulfill({json:{enabled:true,goal,action,waitingSend:action.status==='idle'?{sentAtMs:sentAt,retryAtMs:retryAt}:null,wake:action.status==='idle'?{phase:'waiting',label:'Sent · waiting (1m)',description:'Waiting',sentAtMs:sentAt,nextRetryAtMs:retryAt}:{phase:'queued',label:'Queued to wake'},pairing:{status:'verified'},catalog:{models:[]},companion:{authenticated:true,status:'idle'},presence:{},serverTimeMs:serverNow}});
+   return route.fulfill({json:{_meta:{[META]:{chat_file:'/fixture/CHAT.md',revision:'0',delivered_through:0,read_through:0,total_tool_calls:5,server_time_ms:serverNow,messages:[],has_more:false}}}});
+  });
+  await page.goto(`${origin}/?chat=${id}#waiting-send-token`);
+  const host=page.locator('#chat-host'),notice=host.locator('#automation-error');
+  await notice.getByText(/Message sent to ChatGPT 1m 30s ago; no tool calls yet\./).waitFor();
+  assert.match(await notice.textContent(),/Retrying automatically in 5m 30s\. You can also continue now\./);
+  const cont=host.getByRole('button',{name:'Continue',exact:true});
+  assert(await cont.isVisible());
+  serverNow+=1000;await page.clock.fastForward(1000);
+  await notice.getByText(/1m 31s ago/).waitFor();
+  await cont.click();
+  await notice.waitFor({state:'hidden'});
+  assert.deepEqual(writes,[`/api/chats/${id}/automation/action/retry`]);
+  assert.deepEqual(errors,[]);
+ }finally{await browser.close();}
+});

@@ -16,6 +16,9 @@ import {protocolBuild,type ExecuteActionRequest} from "../src/protocol";
 import {MINIMAL_CHATGPT_CSS} from "../src/minimal-page";
 import {openNewChat,assertNewChatDraft} from "../src/new-chat";
 
+// This fixture checks the opt-in reload and Stop recovery paths.
+process.env.CODEXIFY_BROWSER_RECOVERY_ENHANCEMENTS="1";
+
 // Patchright's Chrome transport uses Node on Windows, matching the packaged app.
 const profile=await mkdtemp(join(tmpdir(),"codexify-hydration-"));
 const executablePath=process.env.CODEXIFY_TEST_CHROME_PATH
@@ -195,7 +198,11 @@ try {
   mode="delayed";signedOut=false;wrongAccount=true;
   await page.goto("https://chatgpt.com/",{waitUntil:"domcontentloaded"});
   const other=new SingleWindowCoordinator(new ChatGptBrowserDriver(surface,build),build);
-  await assert.rejects(other.execute({...request,actionId:"wrong-account",idempotencyKey:"wrong-account"}),/account changed/);
+  await other.execute({...request,actionId:"wrong-account",idempotencyKey:"wrong-account"});
+  const wrongAccountEvents=[];
+  for await(const event of other.events("wrong-account",0))wrongAccountEvents.push(event);
+  const wrongAccountFailure=wrongAccountEvents.at(-1);
+  assert(wrongAccountFailure?.type==="failed"&&/account changed/.test(wrongAccountFailure.message));
   assert.equal(sends,3,"Account mismatch must not send another continuation");
   await other.close();
   wrongAccount=false;mode='delayed-end-turn';await page.goto(url,{waitUntil:'domcontentloaded'});await waitForConversationComposer(page);
@@ -214,14 +221,15 @@ try {
   const beforeSteer=sends,beforeSteerLoads=documentLoads;
   await staleTurn.execute({...request,actionId:'hidden-old-turn',idempotencyKey:'hidden-old-turn'});
   const steered=[];for await(const event of staleTurn.events('hidden-old-turn',0))steered.push(event);
-  assert.equal(steered.at(-1)?.type,'ambiguous_send',JSON.stringify(steered));
-  assert.equal(steered.some(event=>event.type==='send_accepted'),false);
-  assert.equal(steers,1);assert.equal(sends,beforeSteer+1,'Never replay the uncertain send');
-  assert.equal(documentLoads,beforeSteerLoads,'Never reload after the uncertain send');
-  assert.equal(await page.locator('body').getAttribute('data-stop-requests'),'1','Wait for the newly exposed disabled Stop before ending the old turn');
+  assert.equal(steered.at(-1)?.type,'submission_complete',JSON.stringify(steered));
+  assert.equal(steered.filter(event=>event.type==='send_accepted').length,1);
+  assert.equal(steers,1);assert.equal(sends,beforeSteer+1,'Send the confirmed continuation only once');
+  assert.equal(documentLoads,beforeSteerLoads,'The paired page stays open after confirmed steering');
+  assert.equal(await page.locator('body').getAttribute('data-stop-requests'),null,'Keep a confirmed steered response running');
   await staleTurn.execute({...request,actionId:'fresh-after-steer',idempotencyKey:'fresh-after-steer'});
   const fresh=[];for await(const event of staleTurn.events('fresh-after-steer',0))fresh.push(event);
   assert.equal(fresh.at(-1)?.type,'submission_complete',JSON.stringify(fresh));
+  assert.equal(await page.locator('body').getAttribute('data-stop-requests'),'1','Stop a lingering response before the next distinct goal continuation');
   assert.equal(steers,1,'The next distinct goal continuation must start a fresh turn');
   assert.equal(sends,beforeSteer+2);await staleTurn.close();
   mode='delayed';await page.goto(url,{waitUntil:'domcontentloaded'});await waitForConversationComposer(page);
@@ -239,7 +247,7 @@ try {
   assert(lateEntered);assert.equal((lateEvents.at(-1) as any).code,'conversation_unavailable');
   assert.equal(lateClosed,0);assert.equal(page.isClosed(),false);assert.equal(sends,beforeLate);
   assert.equal((await late.health()).activeActionId,'late-load');assert.equal((await late.liveness()).available,true);
-  await assert.rejects(late.execute({...request,actionId:'while-late-load',idempotencyKey:'while-late-load'}),/still owns/);
+  await assert.rejects(late.execute({...request,actionId:'while-late-load',idempotencyKey:'while-late-load'}),/still owns|busy with another action/);
   releaseLate();
   const cleanupDeadline=Date.now()+5000;
   while((await late.health()).activeActionId&&Date.now()<cleanupDeadline)await new Promise(resolve=>setTimeout(resolve,50));

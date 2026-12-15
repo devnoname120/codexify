@@ -1,4 +1,4 @@
-//! Shared fast-setup policy for the wizard and the owner settings UI.
+//! Shared defaults for quickstart and the fast-setup command.
 //!
 //! The preset stays conservative: browser simplification (Simplified/Bones),
 //! infinite retries, turn renewal and the conversation-load interval are
@@ -34,21 +34,7 @@ pub(crate) fn changes() -> Map<String, Value> {
     .expect("fast setup fields")
 }
 
-pub(crate) fn snapshot(document: &Value, defaults: &Value) -> Value {
-    let changes = changes();
-    let applied = changes.iter().all(|(path, expected)| {
-        let pointer = format!("/{}", path.replace('.', "/"));
-        document
-            .pointer(&pointer)
-            .filter(|value| !value.is_null())
-            .or_else(|| defaults.pointer(&pointer))
-            == Some(expected)
-    });
-    json!({"changes": changes, "applied": applied})
-}
-
 /// Quickstart supplies good initial choices, without rewriting existing ones.
-/// The button in Settings is an explicit opt-in and applies the whole preset.
 pub(crate) fn apply_missing(document: &mut Map<String, Value>) -> Result<(), String> {
     for (path, value) in changes() {
         let parts = path.split('.').collect::<Vec<_>>();
@@ -88,11 +74,6 @@ mod tests {
             let pointer = format!("/{}", path.replace('.', "/"));
             assert!(document.pointer(&pointer).is_none(), "{path}");
         }
-        assert!(
-            snapshot(&document, &json!({}))["applied"]
-                .as_bool()
-                .unwrap()
-        );
         let encoded = document.to_string();
         assert!(!encoded.contains("externalAgentControl"));
         assert!(!encoded.contains("autoApproveToolCalls"));
@@ -138,17 +119,10 @@ mod tests {
                 .pointer("/agentChat/automation/browserSimplicity")
                 .is_none()
         );
-        assert_eq!(snapshot(&document, &json!({}))["applied"], false);
     }
 
     #[test]
-    fn preset_uses_effective_values_and_leaves_turn_renewal_untouched() {
-        let defaults = Value::Object({
-            let mut document = Map::new();
-            apply_missing(&mut document).unwrap();
-            document
-        });
-        assert_eq!(snapshot(&json!({}), &defaults)["applied"], true);
+    fn quickstart_leaves_turn_renewal_untouched() {
         let mut document = json!({"agentChat":{"turnRenewal":{
             "limits":[{"model":"custom", "effort":"high", "minutes":73, "enabled":false}]
         }}})

@@ -74,7 +74,7 @@ export function observeSubmissionNetwork(page:Page,options:{recoverOversizedCont
       const path=url.pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi,"<id>");paths.add(path);
       if(tracing())console.error(`[submission-network] POST ${path}`);
       if(/^\/backend-api\/(?:f\/)?steer_turn\/?$/.test(url.pathname)) {
-        // Owner instructions may legitimately steer the existing response.
+        // Owner instructions and active goal wake-ups may steer an existing response.
         // The caller must also prove that a new user turn appeared in the UI.
         if(options.allowSteering)started.set(request,'steering');
         else reject(new BrowserCompanionError("ChatGPT routed the message into the previous turn; a fresh turn was not confirmed","ambiguous_send",{sendAccepted:true}));

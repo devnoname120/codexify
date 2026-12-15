@@ -1349,6 +1349,7 @@ impl BrowserCompanionClient {
         const CODES: &[&str] = &[
             "authentication_required",
             "connector_unavailable",
+            "editor_unavailable",
             "selector_drift",
             "model_unavailable",
             "external_interference",

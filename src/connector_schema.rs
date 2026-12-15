@@ -302,12 +302,14 @@ mod tests {
     fn multi_tunnel_schema_scope_is_independent_of_list_order() {
         let mut config = crate::config::default_config(std::path::PathBuf::from("/tmp/project"));
         let first = crate::types::OpenAiTunnelConfig {
+            enabled: true,
             tunnel_id: "tunnel_0123456789abcdef0123456789abcdef".into(),
             api_key_ref: "env:FIRST_KEY".into(),
             organization_id: None,
             client_path: None,
         };
         let second = crate::types::OpenAiTunnelConfig {
+            enabled: true,
             tunnel_id: "tunnel_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
             api_key_ref: "env:SECOND_KEY".into(),
             organization_id: None,

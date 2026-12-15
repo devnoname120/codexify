@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {createDocument} from "@mixmark-io/domino";
-import { browserEffortIdFromLabel } from "../src/models";
-import { chatGptModelFamilyMatches, chatGptModelSelectionMatches, selectChatGptModelFamily } from "../src/model-selection";
+import { browserEffortIdFromLabel, pickerModelId } from "../src/models";
+import { chatGptModelSelectionMatches, selectChatGptModelFamily } from "../src/model-selection";
 import {BrowserCompanionError} from "../src/errors";
 
 function selectedMenu(label:string,identity?:string):Parameters<typeof selectChatGptModelFamily>[0] {
@@ -21,8 +21,8 @@ function selectedMenu(label:string,identity?:string):Parameters<typeof selectCha
 
 test("model family selection recognizes only the exact supported UI rows", async () => {
   for (const [label, accepted] of [
-    ["Latest", true], ["最新", true], ["최신", true], ["GPT-6 Pro", true], ["6", true],
-    ["GPT-5.6 Sol", false], ["GPT-7 Pro", false], ["Latest preview", false],
+    ["Latest", false], ["最新", false], ["최신", false], ["GPT-6 Pro", false], ["6", true],
+    ["GPT-5.6 Sol", false], ["Model preview", false], ["Latest preview", false],
   ] as const) {
     const menu=selectedMenu(label);
     const selection = selectChatGptModelFamily(menu, "6", async () => menu);
@@ -31,41 +31,64 @@ test("model family selection recognizes only the exact supported UI rows", async
   }
 });
 
+test("Numbered and Latest rows require distinct model evidence", async () => {
+  const exact = selectedMenu("GPT‑7.1 Terra", "gpt-7.1-terra");
+  expect(await selectChatGptModelFamily(exact, "7.1-terra", async () => exact)).toBe(exact);
+  const latest = selectedMenu("最新", "gpt-6.2-sol");
+  expect(await selectChatGptModelFamily(latest, "latest", async () => latest)).toBe(latest);
+  expect(chatGptModelSelectionMatches(["GPT‑6.2 Sol High, 3 of 5."], "gpt-6.2-sol", "high", true, "Latest")).toBeTrue();
+  expect(chatGptModelSelectionMatches(["High, 3 of 4."], "gpt-6.2-sol", "high", true, "GPT‑6.2")).toBeTrue();
+  expect(chatGptModelSelectionMatches(["High, 3 of 5."], "gpt-6.2-sol", "high", true, "Latest")).toBeFalse();
+  expect(chatGptModelSelectionMatches(["GPT-6 Sol High, 3 of 5."], "gpt-6.2-sol", "high", true, "Latest")).toBeFalse();
+  expect(chatGptModelSelectionMatches(["GPT-6.2 Sol Pro, 5 of 5."], "gpt-6.2-sol", "max", true, "Latest")).toBeTrue();
+  expect(chatGptModelSelectionMatches(["6 Pro, 5 of 5."], "gpt-6-astra", "max", true, "Latest")).toBeTrue();
+});
+
+test("an unfamiliar model is verified by its exact checked row and effort", () => {
+  const route = "picker:id:research-preview";
+  const id = pickerModelId(route)!;
+  expect(chatGptModelSelectionMatches(["High"],id,"high",true,"Research Preview",route)).toBeTrue();
+  expect(chatGptModelSelectionMatches(["High"],id,"high",true,"Updated title",route)).toBeTrue();
+  expect(chatGptModelSelectionMatches(["High"],id,"high",true,"Research Preview","picker:id:another-model")).toBeFalse();
+  expect(chatGptModelSelectionMatches(["Medium"],id,"high",true,"Research Preview",route)).toBeFalse();
+  expect(chatGptModelSelectionMatches(["High"],"picker-latest","high",true,"Latest")).toBeTrue();
+});
+
 test("family confirmation requires exact version, Sol/Astra mode, and Pro semantics", () => {
-  expect(chatGptModelFamilyMatches(["GPT-5.5 Sol Pro, 5 of 5."], "5.5", "max")).toBeTrue();
-  expect(chatGptModelFamilyMatches(["GPT-5.5 High, 3 of 5."], "5.5", "high")).toBeTrue();
-  expect(chatGptModelFamilyMatches(["5.6 High, 3 of 5."], "5.6", "high")).toBeTrue();
-  expect(chatGptModelFamilyMatches(["GPT-6 Sol Extra High, 4 of 5."], "6", "xhigh")).toBeTrue();
-  expect(chatGptModelFamilyMatches(["6 Pro, 5 of 5."], "6", "max")).toBeTrue();
-  expect(chatGptModelFamilyMatches(["GPT-5.6 Sol Pro, 5 of 5."], "5.6", "max")).toBeTrue();
-  expect(chatGptModelFamilyMatches(["5.6 Extra High, 4 of 5."], "6", "xhigh")).toBeFalse();
-  expect(chatGptModelFamilyMatches(["GPT-6 Astra High, 3 of 5."], "6", "high")).toBeFalse();
-  expect(chatGptModelFamilyMatches(["6 Sol Pro, 5 of 5."], "6", "max")).toBeFalse();
-  expect(chatGptModelFamilyMatches(["6 Pro, 5 of 5.", "5.6 Pro, 5 of 5."], "6", "max")).toBeFalse();
+  expect(chatGptModelSelectionMatches(["GPT-5.5 Sol Pro, 5 of 5."], "gpt-5.5-sol", "max", true, "Latest")).toBeTrue();
+  expect(chatGptModelSelectionMatches(["GPT-5.5 High, 3 of 5."], "gpt-5.5-sol", "high", true, "Latest")).toBeTrue();
+  expect(chatGptModelSelectionMatches(["5.6 High, 3 of 5."], "gpt-5.6-sol", "high", true, "Latest")).toBeTrue();
+  expect(chatGptModelSelectionMatches(["GPT-6 Sol Extra High, 4 of 5."], "gpt-6-sol", "xhigh", true, "Latest")).toBeTrue();
+  expect(chatGptModelSelectionMatches(["6 Pro, 5 of 5."], "gpt-6-astra", "max", true, "Latest")).toBeTrue();
+  expect(chatGptModelSelectionMatches(["GPT-5.6 Sol Pro, 5 of 5."], "gpt-5.6-sol", "max", true, "Latest")).toBeTrue();
+  expect(chatGptModelSelectionMatches(["5.6 Extra High, 4 of 5."], "gpt-6-sol", "xhigh", true, "Latest")).toBeFalse();
+  expect(chatGptModelSelectionMatches(["GPT-6 Astra High, 3 of 5."], "gpt-6-sol", "high", true, "Latest")).toBeFalse();
+  expect(chatGptModelSelectionMatches(["6 Sol Pro, 5 of 5."], "gpt-6-astra", "max", true, "Latest")).toBeFalse();
+  expect(chatGptModelSelectionMatches(["6 Pro, 5 of 5.", "5.6 Pro, 5 of 5."], "gpt-6-astra", "max", true, "Latest")).toBeFalse();
 });
 
 test("GPT-5.5 remains selectable when its retirement notice is part of the radio name", async () => {
   for (const label of ["GPT-5.5", "GPT-5.5 Sol", "GPT-5.5Leaving on October 14", "GPT-5.5 Leaving on October 14"]) {
     const menu=selectedMenu(label,"5.5");
-    expect(await selectChatGptModelFamily(menu, "5.5", async () => menu)).toBe(menu);
+    expect(await selectChatGptModelFamily(menu, label.endsWith(" Sol") ? "5.5-sol" : "5.5", async () => menu)).toBe(menu);
   }
 });
 
 test("effort-only announcements use the checked family without overriding explicit version evidence", () => {
   const current = ["Pro, 5 of 5.", "Use Left and Right arrow keys to adjust power", "Pro"];
-  expect(chatGptModelSelectionMatches(current, "6", "max", true, "GPT-6")).toBeTrue();
-  expect(chatGptModelSelectionMatches(current, "6", "max", false, "GPT-6")).toBeFalse();
-  expect(chatGptModelSelectionMatches(current, "6", "high", true, "GPT-6")).toBeFalse();
-  expect(chatGptModelSelectionMatches(current, "6", "max", true, "Latest")).toBeFalse();
-  expect(chatGptModelSelectionMatches(["High, 3 of 5.", "High"], "5.5", "high", true, "GPT-5.5")).toBeTrue();
-  expect(chatGptModelSelectionMatches(["GPT-5.6 Sol Pro, 5 of 5."], "6", "max", true, "GPT-6")).toBeFalse();
-  expect(chatGptModelSelectionMatches(["Use Left and Right arrow keys to adjust power"], "6", "high", true, "GPT-6")).toBeFalse();
+  expect(chatGptModelSelectionMatches(current, "gpt-6-astra", "max", true, "GPT-6")).toBeTrue();
+  expect(chatGptModelSelectionMatches(current, "gpt-6-astra", "max", false, "GPT-6")).toBeFalse();
+  expect(chatGptModelSelectionMatches(current, "gpt-6-sol", "high", true, "GPT-6")).toBeFalse();
+  expect(chatGptModelSelectionMatches(current, "gpt-6-astra", "max", true, "Latest")).toBeFalse();
+  expect(chatGptModelSelectionMatches(["High, 3 of 5.", "High"], "gpt-5.5-sol", "high", true, "GPT-5.5")).toBeTrue();
+  expect(chatGptModelSelectionMatches(["GPT-5.6 Sol Pro, 5 of 5."], "gpt-6-astra", "max", true, "GPT-6")).toBeFalse();
+  expect(chatGptModelSelectionMatches(["Use Left and Right arrow keys to adjust power"], "gpt-6-sol", "high", true, "GPT-6")).toBeFalse();
 });
 
 
 test("newly discovered effort labels can be verified without accepting the wrong selected effort", () => {
   const id = browserEffortIdFromLabel("Deep");
-  expect(chatGptModelSelectionMatches(["Deep, 2 of 3.", "Deep"], "5.5", id, true, "GPT-5.5")).toBeTrue();
-  expect(chatGptModelSelectionMatches(["Balanced, 2 of 3.", "Balanced"], "5.5", id, true, "GPT-5.5")).toBeFalse();
-  expect(chatGptModelFamilyMatches(["5.6 Medium, 2 of 5."], "5.6", "high")).toBeFalse();
+  expect(chatGptModelSelectionMatches(["Deep, 2 of 3.", "Deep"], "gpt-5.5-sol", id, true, "GPT-5.5")).toBeTrue();
+  expect(chatGptModelSelectionMatches(["Balanced, 2 of 3.", "Balanced"], "gpt-5.5-sol", id, true, "GPT-5.5")).toBeFalse();
+  expect(chatGptModelSelectionMatches(["5.6 Medium, 2 of 5."], "gpt-5.6-sol", "high", true, "Latest")).toBeFalse();
 });

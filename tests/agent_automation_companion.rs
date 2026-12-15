@@ -847,6 +847,7 @@ async fn known_plaintext_admission_conflicts_are_preserved_without_exposing_othe
 async fn controlled_picker_failures_survive_http_without_exposing_unvalidated_response_bodies() {
     for variant in [
         "valid",
+        "connector-read-timeout",
         "wrong-build",
         "unknown-phase",
         "unknown-code",
@@ -854,26 +855,43 @@ async fn controlled_picker_failures_survive_http_without_exposing_unvalidated_re
     ] {
         let mut body = json!({"protocolVersion":PROTOCOL_VERSION,"build":BUILD,"error":{"code":"selector_drift","phase":"model_options","message":"ChatGPT did not expose its model options"}});
         match variant {
+            "connector-read-timeout" => {
+                body["error"] = json!({"code":"editor_unavailable","phase":"capability_discovery","message":"Identify connector: Browser observation did not settle"});
+            }
             "wrong-build" => body["build"] = json!("untrusted-build"),
             "unknown-phase" => body["error"]["phase"] = json!("private-browser-page"),
             "unknown-code" => body["error"]["code"] = json!("private-browser-code"),
             "extra-field" => body["error"]["privatePrompt"] = json!("private page text"),
             _ => {}
         }
+        let connector_refresh = variant == "connector-read-timeout";
         let app = Router::new().route(
-            "/v1/session/capabilities",
+            if connector_refresh {
+                "/v1/connectors/refresh"
+            } else {
+                "/v1/session/capabilities"
+            },
             post(move || async move { (StatusCode::CONFLICT, axum::Json(body)) }),
         );
         let (endpoint, task) = spawn_fake(app).await;
         let root = tempfile::tempdir().unwrap();
         let path = private_descriptor(root.path(), &endpoint, TOKEN, std::process::id(), BUILD);
         let client = BrowserCompanionClient::from_descriptor_path(&path).unwrap();
-        let error = client
-            .capabilities(&CancellationToken::new())
-            .await
-            .err()
-            .unwrap();
-        if variant == "valid" {
+        let cancellation = CancellationToken::new();
+        let error = if connector_refresh {
+            client
+                .refresh_connector("Fixture", &cancellation)
+                .await
+                .unwrap_err()
+        } else {
+            client.capabilities(&cancellation).await.unwrap_err()
+        };
+        if connector_refresh {
+            assert_eq!(
+                error,
+                "Identify connector: Browser observation did not settle [capability_discovery; editor_unavailable]"
+            );
+        } else if variant == "valid" {
             assert!(
                 error.contains("ChatGPT did not expose its model options"),
                 "{error}"

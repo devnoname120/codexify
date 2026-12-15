@@ -36,8 +36,8 @@ test('published effort aliases retain identity and ambiguous translations fail c
   expect(browserEffortIdFromLabel('Πολύ υψηλό')).toBe('xhigh');
   expect(browserEffortIdFromLabel('Deep')).toMatch(/^effort-/);
   expect(()=>browserEffortIdFromLabel('عالٍ جدًا')).toThrow('ambiguous');
-  expect(browserModelFamilyFromLabel('Νεότερο')).toBe('6');
-  expect(browserModelFamilyFromLabel('GPT-7')).toBeUndefined();
+  expect(browserModelFamilyFromLabel('Νεότερο')).toBe('latest');
+  expect(browserModelFamilyFromLabel('GPT-7')).toBe('7');
 });
 
 test('published counter formats and Greek position evidence remain tied to the actual range',()=>{
@@ -47,12 +47,12 @@ test('published counter formats and Greek position evidence remain tied to the a
   }
   expect(parseEffortAnnouncement('متوسط، ٢ من أصل ٥.')).toEqual({label:'متوسط',position:2,total:5});
   expect(chatGptEffortLabelFromAnnouncement('Medio, 2 di 5.',{min:7,max:11,value:8})).toBe('Medio');
-  expect(chatGptModelSelectionMatches(['Molto alto, 4 di 5.'],'6','xhigh',true,'GPT-6')).toBeTrue();
+  expect(chatGptModelSelectionMatches(['Molto alto, 4 di 5.'],'gpt-6-sol','xhigh',true,'GPT-6')).toBeTrue();
   expect(chatGptEffortLabelFromAnnouncement('Μεσαίο, 2 από 5.',{min:7,max:11,value:8})).toBe('Μεσαίο');
   expect(chatGptEffortLabelFromAnnouncement('Μεσαίο, 3 από 5.',{min:7,max:11,value:8})).toBeUndefined();
   expect(chatGptEffortLabelFromAnnouncement('Μεσαίο, 2 από 6.',{min:7,max:11,value:8})).toBeUndefined();
-  expect(chatGptModelSelectionMatches(['Πολύ υψηλό, 4 από 5.'],'6','xhigh',true,'GPT-6')).toBeTrue();
-  expect(chatGptModelSelectionMatches(['GPT-5.6 Μεσαίο, 2 από 5.'],'6','medium',true,'GPT-6')).toBeFalse();
+  expect(chatGptModelSelectionMatches(['Πολύ υψηλό, 4 από 5.'],'gpt-6-sol','xhigh',true,'GPT-6')).toBeTrue();
+  expect(chatGptModelSelectionMatches(['GPT-5.6 Μεσαίο, 2 από 5.'],'gpt-6-sol','medium',true,'GPT-6')).toBeFalse();
   expect(modelsFromDiscoveredEfforts('6',[{id:'max',label:'pro',available:true,index:4,reason:null}])[0]?.id).toBe('gpt-6-astra');
 });
 
@@ -66,18 +66,18 @@ test('localized plan names retain stable classification',()=>{
   expect(classifyPlan('Νέο πρόγραμμα').label).toBe('Νέο πρόγραμμα');
 });
 
-test.skipIf(!native)('model identity excludes translated descriptions and rejects an unknown variant',async()=>{
+test.skipIf(!native)('model discovery preserves unfamiliar labels and rejects contradictory identities',async()=>{
   await page.setContent(`<div role="menu">
     <button role="menuitemradio" aria-checked="true"><span data-menu-row-label>GPT-5.5</span><span data-menu-row-description>Η διαθεσιμότητα αλλάζει στις 20 Οκτωβρίου</span></button>
-    <button role="menuitemradio" aria-checked="false">GPT-5.5 Preview</button>
+    <button role="menuitemradio" aria-checked="false">GPT-5.5 Preview details</button>
     <button role="menuitemradio" data-model-id="gpt-6-sol" aria-checked="false">GPT-6</button>
     <button role="menuitemradio" data-model-id="gpt-6-sol" aria-checked="false">GPT-5.6</button>
   </div>`);
   expect(await readModelOptionRows(page.locator('[role="menu"]'))).toEqual([
-    {family:'5.5',label:'GPT-5.5',checked:true},
-    {family:undefined,label:'GPT-5.5 Preview',checked:false},
-    {family:'6',label:'GPT-6',checked:false},
-    {family:undefined,label:'GPT-5.6',checked:false},
+    {family:'5.5',label:'GPT-5.5',checked:true,available:true},
+    {family:'picker:label:GPT-5.5%20Preview%20details',label:'GPT-5.5 Preview details',checked:false,available:true},
+    {family:'6-sol',label:'GPT-6',checked:false,available:true},
+    {family:undefined,label:'GPT-5.6',checked:false,available:true},
   ]);
 });
 

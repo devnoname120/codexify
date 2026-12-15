@@ -9,11 +9,13 @@ import {fingerprintAccountIdentity} from '../src/account';
 import {protocolBuild,renderActionPrompt,type ExecuteActionRequest} from '../src/protocol';
 import type {DriverEvent} from '../src/browser-window';
 
+const normalize=(value:string|null)=>(value??"").replace(/\s+/g," ").trim();
 const profile=await mkdtemp(join(tmpdir(),'steering-submit-'));
 const executablePath=await privateChromeExecutable(resolve('.browsers',`${process.platform}-${process.arch}`));
 const context=await chromium.launchPersistentContext(profile,{executablePath,headless:true});
 const page=context.pages()[0]!,url='https://chatgpt.com/c/steering-submit-fixture';
 let mode:'accepted'|'phantom'|'error'='accepted',sends=0;
+let initialDraft='';
 try {
  await page.exposeFunction('recordSend',()=>sends++);
  await context.route('https://chatgpt.com/**',route=>{
@@ -25,6 +27,7 @@ try {
    <form data-chatgpt-composer><div id="prompt-textarea" contenteditable="true" style="white-space:pre-wrap;min-height:28px"></div><button type="submit" data-testid="send-button">Send</button></form>
    <script>
    const editor=document.querySelector('#prompt-textarea');
+   editor.textContent=${JSON.stringify(initialDraft)};
    editor.onfocus=()=>{const r=document.createRange();r.selectNodeContents(editor);r.collapse(false);const s=getSelection();s.removeAllRanges();s.addRange(r);};
    document.querySelector('form').onsubmit=e=>{
     e.preventDefault();window.recordSend();
@@ -37,15 +40,24 @@ try {
    </script>`});
  });
  const surface:SingleBrowserSurface={requireSubmissionNetworkProof:true,page:async()=>page,navigate:async u=>{await page.goto(u);return page;},reveal:async()=>{},beginAction:async()=>{},endAction:async()=>{},close:async()=>{}};
- for(const scenario of ['accepted','phantom','error'] as const){
-  mode=scenario;await page.goto(url);
-  const actionId='owner-message-'+scenario;
-  const request:ExecuteActionRequest={actionId,idempotencyKey:actionId,url,expectedUrl:url,pairingGeneration:1,expectedAccountFingerprint:fingerprintAccountIdentity('fixture-user','fixture-account'),connectorName:'Fixture connector',model:null,effort:null,autoApproveToolCalls:false,prompt:{kind:'offline_chat',batchId:actionId,messages:[{id:actionId,markdown:'Investigate the next task'}]}};
+ const promptKinds=['offline_goal','offline_chat'] as const;
+ for(const kind of promptKinds)for(const scenario of ['accepted','phantom','error'] as const){
+  mode=scenario;
+  const actionId=kind+'-'+scenario;
+  const prompt:ExecuteActionRequest['prompt']=kind==='offline_goal'
+    ?{kind,goalRevision:1}
+    :{kind,batchId:actionId,messages:[{id:actionId,markdown:'Investigate the next task'}]};
+  const request:ExecuteActionRequest={actionId,idempotencyKey:actionId,url,expectedUrl:url,pairingGeneration:1,expectedAccountFingerprint:fingerprintAccountIdentity('fixture-user','fixture-account'),connectorName:'Fixture connector',model:null,effort:null,autoApproveToolCalls:false,prompt};
+  const renderedPrompt=renderActionPrompt(prompt);
+  initialDraft=scenario==='accepted'?'An unfinished draft that is not the queued message':'';
+  await page.goto(url);
   const events:DriverEvent[]=[],before=sends;
-  const sent=new ChatGptBrowserDriver(surface,protocolBuild('steering-submit')).execute({request,renderedPrompt:renderActionPrompt(request.prompt),signal:AbortSignal.timeout(60_000),emit:event=>{events.push(event);}});
+  const driver=new ChatGptBrowserDriver(surface,protocolBuild('steering-submit'),undefined,false);
+  const sent=driver.execute({request,renderedPrompt,signal:AbortSignal.timeout(60_000),emit:event=>{events.push(event);}});
   if(scenario==='accepted'){
    await sent;assert.equal(events.filter(e=>e.type==='send_accepted').length,1);
    assert(events.some(e=>e.type==='submission_complete'));
+   assert.equal(normalize(await page.locator('[data-turn-key="new-instruction"] [data-user-message-bubble]').textContent()),normalize(renderedPrompt));
   } else {
    await assert.rejects(sent,(error:unknown)=>{
     assert.equal((error as {code:string}).code,'ambiguous_send');
@@ -56,5 +68,5 @@ try {
   }
   assert.equal(sends,before+1,'a steering result must never replay the message');
  }
- console.log(JSON.stringify({ok:true,successfulSteeringAccepted:true,oldGenerationAloneRejected:true,serverFailurePreserved:true,sends}));
+ console.log(JSON.stringify({ok:true,promptKinds,successfulSteeringAccepted:true,oldGenerationAloneRejected:true,serverFailurePreserved:true,sends}));
 } finally {await context.unrouteAll({behavior:'ignoreErrors'});await context.close();await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:250});}

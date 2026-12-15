@@ -437,6 +437,21 @@ impl AutomationTaskState {
             && self.turn_renewal.is_empty()
     }
 
+    pub fn can_continue_unanswered_goal(&self) -> bool {
+        let action = &self.action;
+        action.status == AutomationActionStatus::Idle
+            && action.id.is_some()
+            && action.send_accepted == Some(true)
+            && self.goal_wake.last_nudged_at_ms.is_some()
+            && self.turn_renewal.handoff.is_none()
+            && self.goal.as_ref().is_some_and(|goal| {
+                goal.status == GoalStatus::Active && action.goal_revision == Some(goal.revision)
+            })
+            && (action.kind == Some(AutomationActionKind::OfflineGoal)
+                || (action.kind == Some(AutomationActionKind::OfflineCombined)
+                    && action.messages_fenced))
+    }
+
     fn offline_goal_retry_eligible(&self) -> bool {
         let Some(goal) = self.goal.as_ref() else {
             return false;
@@ -3157,7 +3172,12 @@ impl AgentAutomationStore {
             if state.action.id.as_deref() != Some(expected_action_id) {
                 return Err("The browser action changed before it could be retried".into());
             }
-            if action_retry_mode(state).is_none() {
+            let mode = action_retry_mode(state).or_else(|| {
+                state
+                    .can_continue_unanswered_goal()
+                    .then_some("continue_goal")
+            });
+            if mode.is_none() {
                 return Err("Only a browser action that failed before Send can be retried".into());
             }
             if state.action.kind == Some(AutomationActionKind::PairVerify) {
@@ -3166,7 +3186,7 @@ impl AgentAutomationStore {
                 );
             }
             state.suspended_retry = None;
-            if action_retry_mode(state) == Some("continue_goal") {
+            if mode == Some("continue_goal") {
                 state.goal_wake = GoalWakeState::default();
             }
             state.action = AutomationActionState {

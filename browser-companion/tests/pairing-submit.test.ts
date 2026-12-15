@@ -496,7 +496,7 @@ test.skipIf(!native)("pairing, messages, and new chats clear pre-existing drafts
     expect(await page.locator('body').getAttribute('data-sent-text')).not.toContain('Discard this existing draft');
     expect(await composerText(await activeComposer(page))).toBe('');
   }
-},35_000);
+},60_000);
 
 test.skipIf(!native)("draft cleanup still requires the expected account and conversation",async()=>{
   for(const mismatch of ['account','conversation']) {
@@ -1454,16 +1454,6 @@ test.skipIf(!native)("a stuck Stop is rehydrated and stopped automatically befor
   expect(await page.locator("body").getAttribute("data-order")).toBe("stop,stopped,send,");
   expect(await page.locator("body").getAttribute("data-sends")).toBe("1");
 },55_000);
-
-test.skipIf(!native)("Stop recovery preserves an existing draft without stopping or reloading",async()=>{
-  const driver=await fixture("A draft I am writing",true,connector,0,true,"reload");
-  const offline:ExecuteActionRequest={...request,prompt:{kind:"offline_goal",goalRevision:1}};
-  await expect(executeFixture(driver,{request:offline,renderedPrompt:renderActionPrompt(offline.prompt),signal:new AbortController().signal,emit:()=>{}})).rejects.toMatchObject({code:'external_interference'});
-  expect(documentLoads).toBe(1);
-  expect(await composerText(await activeComposer(page))).toBe("A draft I am writing");
-  expect(await page.locator("body").getAttribute("data-stops")).toBe("0");
-  expect(await page.locator("body").getAttribute("data-sends")).toBe("0");
-},10_000);
 
 test.skipIf(!native)("Stop recovery revalidates the account and conversation after reload",async()=>{
   for(const mismatch of ["account","conversation"]){

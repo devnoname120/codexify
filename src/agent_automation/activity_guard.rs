@@ -131,6 +131,17 @@ pub struct ActivityGuard {
 }
 
 impl ActivityGuard {
+    /// Returns the time automatic work may resume without incrementing
+    /// `held_actions`. Owner work is never held.
+    pub(crate) fn held_until(&self, class: ActivityClass, now_ms: u64) -> Option<u64> {
+        if class == ActivityClass::Owner {
+            return None;
+        }
+        let mut state = self.state.lock().unwrap();
+        state.prune(now_ms);
+        state.open_until_ms
+    }
+
     /// Returns the time automatic work may resume, or `None` when this class
     /// may run now. Owner work is never held.
     pub(crate) fn hold_until(&self, class: ActivityClass, now_ms: u64) -> Option<u64> {
@@ -262,5 +273,29 @@ mod tests {
         assert_eq!(snapshot.breaker_trips, 0);
         assert_eq!(snapshot.totals.renewals, 100);
         assert_eq!(snapshot.totals.sends, 100);
+    }
+
+    #[test]
+    fn held_until_checks_breaker_without_incrementing_held_actions() {
+        let guard = ActivityGuard::default();
+        let start = 1_000_000;
+        for index in 0..LIMITS.recoveries as u64 {
+            guard.record_dispatch(ActivityClass::Recovery, start + index);
+        }
+        let expected_until = start + (LIMITS.recoveries as u64 - 1) + OPEN_MS;
+        assert_eq!(guard.held_until(ActivityClass::Owner, start + 100), None);
+        assert_eq!(
+            guard.held_until(ActivityClass::WorkerTurn, start + 100),
+            Some(expected_until)
+        );
+        assert_eq!(
+            guard.held_until(ActivityClass::Recovery, start + 100),
+            Some(expected_until)
+        );
+        assert_eq!(guard.snapshot(start + 100).held_actions, 0);
+        assert_eq!(
+            guard.held_until(ActivityClass::WorkerTurn, expected_until),
+            None
+        );
     }
 }

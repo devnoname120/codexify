@@ -7,7 +7,9 @@ import {
   parseChatGptEffortSliderState,
   parseChatGptModelAnnouncement,
   chatGptEffortLabelFromAnnouncement,
+  readChatGptEffortSnapshot,
 } from "../src/session";
+import { BrowserCompanionError } from "../src/errors";
 
 test("composer and effort selectors exclude unrelated editors and menus", () => {
   const document = createDocument(`<body><form>
@@ -109,4 +111,81 @@ test("native effort labels are read without a fixed vocabulary and must match th
   expect(chatGptEffortLabelFromAnnouncement("Pro, 5 of 5.", {min:0,max:4,value:0})).toBeUndefined();
   expect(chatGptEffortLabelFromAnnouncement("Deep, 3 of 4.", {min:0,max:2,value:2})).toBeUndefined();
   expect(chatGptEffortLabelFromAnnouncement("Use Left and Right arrow keys to adjust power", {min:0,max:2,value:2})).toBeUndefined();
+});
+
+test("rate-limited flat effort menu reports rate_limited without pointerdown retry", async () => {
+  for (const labels of [
+    ["Medium", "High", "Extra High", "Pro"],
+    ["中", "高", "Pro"],
+  ]) {
+    const doc = createDocument(`<div id="menu" role="menu">
+      <button role="menuitemradio" aria-checked="true">Latest</button>
+      <button role="menuitemradio" aria-checked="false">GPT-6.2</button>
+      <button role="menuitemradio" aria-checked="false">GPT-6</button>
+      <button role="menuitemradio" aria-checked="false">GPT-5.6</button>
+      ${labels.map(label => `<button role="menuitemradio" aria-disabled="true">${label}</button>`).join("")}
+    </div>`);
+    const events: string[] = [];
+    let open = false;
+    const emptyLocator = {
+      filter() { return this; },
+      locator() { return this; },
+      isVisible: async () => false,
+      count: async () => 0,
+      evaluateAll: async () => 0,
+    };
+    const menu = {
+      isVisible: async () => open,
+      locator: (selector: string) => selector.includes("[aria-checked=") ? {
+        ...emptyLocator,
+        count: async () => 1,
+        evaluateAll: async () => 0,
+      } : emptyLocator,
+      getByRole: () => ({
+        evaluateAll: async (fn: (elements: Element[], arg: unknown) => unknown, arg: unknown) =>
+          fn(Array.from(doc.querySelectorAll('[role="menuitemradio"]')) as unknown as Element[], arg),
+      }),
+    };
+    const control = {
+      evaluate: async () => undefined,
+      getAttribute: async (name: string) => name === "aria-controls" ? "menu" : open ? "true" : "false",
+      click: async () => { events.push("click"); open = true; },
+      press: async () => { open = false; },
+      dispatchEvent: async (name: string) => { events.push(name); },
+    };
+    const page = {
+      locator: (selector: string) => selector === '[id="menu"]' ? menu : emptyLocator,
+      keyboard: { press: async () => {} },
+    };
+    const error = await activateChatGptEffortMenu(page as never, control as never, {
+      settleMs: 0,
+      model: "gpt-5.6-sol",
+      effort: "max",
+    }).catch(err => err);
+    expect(error).toBeInstanceOf(BrowserCompanionError);
+    expect(error).toMatchObject({ code: "rate_limited" });
+    expect(events).toEqual(["click"]);
+  }
+});
+
+test("locked power slider without ARIA range reports rate_limited while unlocked invalid range keeps error", async () => {
+  const lockedDoc = createDocument(`<div data-model-picker-power-slider>
+    <div data-orientation="horizontal" data-locked="true"></div>
+  </div>`);
+  const lockedContainer = {
+    evaluate: async (fn: (node: Element) => unknown) => fn(lockedDoc.querySelector("[data-model-picker-power-slider]") as unknown as Element),
+  };
+  await expect(readChatGptEffortSnapshot(lockedContainer as never, 0)).rejects.toMatchObject({
+    code: "rate_limited",
+  });
+
+  const unlockedDoc = createDocument(`<div data-model-picker-power-slider>
+    <div data-orientation="horizontal" data-locked="false"></div>
+  </div>`);
+  const unlockedContainer = {
+    evaluate: async (fn: (node: Element) => unknown) => fn(unlockedDoc.querySelector("[data-model-picker-power-slider]") as unknown as Element),
+  };
+  await expect(readChatGptEffortSnapshot(unlockedContainer as never, 0)).rejects.toThrow(
+    "ChatGPT effort slider exposed an invalid ARIA range",
+  );
 });

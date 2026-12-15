@@ -2425,12 +2425,12 @@ mod tests {
 
     #[tokio::test]
     async fn five_workers_share_the_selected_project_and_never_duplicate_accepted_submissions() {
-        workers_share_selected_workspace(false).await;
+        Box::pin(workers_share_selected_workspace(false)).await;
     }
 
     #[tokio::test]
     async fn workers_inherit_a_managed_worktree_outside_the_access_root() {
-        workers_share_selected_workspace(true).await;
+        Box::pin(workers_share_selected_workspace(true)).await;
     }
 
     async fn workers_share_selected_workspace(managed: bool) {

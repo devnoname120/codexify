@@ -238,12 +238,12 @@ export class ChromeSingleWindowSurface implements SingleBrowserSurface {
     }finally{state.presentationUpdating=false;}
   }
 
-  async navigate(url: string, signal?: AbortSignal): Promise<Page> {
+  async navigate(url: string, signal?: AbortSignal, options?:{waitUntil:"commit"}): Promise<Page> {
     if (signal?.aborted) throw new DOMException("Browser action aborted", "AbortError");
     const target = new URL(url);
     if (target.protocol !== "https:") throw new Error("Browser window navigation requires HTTPS");
     const page = await this.page();
-    await navigatePage(page,target.href,{signal});
+    await navigatePage(page,target.href,{signal,waitUntil:options?.waitUntil});
     if (signal?.aborted) throw new DOMException("Browser action aborted", "AbortError");
     return page;
   }

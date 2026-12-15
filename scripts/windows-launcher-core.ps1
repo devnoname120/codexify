@@ -28,9 +28,9 @@ function Get-LauncherSettings($Context) {
     catch { throw 'The saved Codexify configuration is not valid JSON.' }
     $chat = Get-LauncherProperty $config 'agentChat'
     $automation = Get-LauncherProperty $chat 'automation'
-    $tunnels = @(Get-LauncherProperty $config 'openaiTunnels' @() | Where-Object { $null -ne $_ })
+    $tunnels = @(Get-LauncherProperty $config 'openaiTunnels' @() | Where-Object { $null -ne $_ -and (Get-LauncherProperty $_ 'enabled' $true) -ne $false })
     $single = Get-LauncherProperty $config 'openaiTunnel'
-    if ($null -ne $single) { $tunnels += $single }
+    if ($null -ne $single -and (Get-LauncherProperty $single 'enabled' $true) -ne $false) { $tunnels += $single }
     $port = Get-LauncherProperty $config 'port' 3000
     if ($null -eq $port) { $port = 3000 }
     [pscustomobject]@{

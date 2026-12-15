@@ -1,4 +1,3 @@
-process.env.CODEXIFY_BROWSER_RECOVERY_ENHANCEMENTS="1";
 import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -11,6 +10,7 @@ import {protocolBuild,renderActionPrompt,type ExecuteActionRequest} from '../src
 import {activeComposer,composerText} from '../src/composer';
 import {DraftRecoveryJournal} from '../src/draft-recovery';
 
+const normalize=(value:string|null)=>(value??"").replace(/\s+/g," ").trim();
 const profile=await mkdtemp(join(tmpdir(),'codexify-draft-recovery-'));
 const executablePath=await privateChromeExecutable(resolve('.browsers',`${process.platform}-${process.arch}`));
 const context=await chromium.launchPersistentContext(profile,{executablePath,headless:true});
@@ -37,19 +37,12 @@ try {
  assert.equal(await composerText(await activeComposer(page)),'','hidden editor markup is not a draft');
  const request:ExecuteActionRequest={actionId:'draft-recovery',idempotencyKey:'draft-recovery',url,expectedUrl:url,pairingGeneration:1,expectedAccountFingerprint:fingerprintAccountIdentity('draft-user','draft-account'),connectorName:'Fixture connector',model:null,effort:null,autoApproveToolCalls:false,prompt:{kind:'offline_goal',goalRevision:1}};
  const surface:SingleBrowserSurface={requireSubmissionNetworkProof:true,page:async()=>page,navigate:async u=>{await page.goto(u);return page;},reveal:async()=>{},beginAction:async()=>{},endAction:async()=>{},close:async()=>{}};
- for(const text of [prompt,prompt.replace(/\n/g,'\n\n'),'@Fixture connector']){
+ for(const text of [prompt,prompt.replace(/\n/g,'\n\n'),'@Fixture connector','My actual draft',prompt+' edited by me']){
   draft=text;await page.goto(url);const before=sends;
-  const stopped=stops;
-  await assert.rejects(new ChatGptBrowserDriver(surface,protocolBuild('draft-recovery'),undefined,false).execute({request,renderedPrompt:prompt,signal:AbortSignal.timeout(10000),emit:()=>{}}),{code:'external_interference'});
-  assert.equal(await composerText(await activeComposer(page)),text,'disabled recovery preserves stale drafts');
-  assert.equal(sends,before);assert.equal(stops,stopped);
-  await new ChatGptBrowserDriver(surface,protocolBuild('draft-recovery')).execute({request,renderedPrompt:prompt,signal:AbortSignal.timeout(25000),emit:()=>{}});
-  assert.equal(sends,before+1);assert.equal(await composerText(await activeComposer(page)),'');
- }
- for(const text of ['My actual draft',prompt+' edited by me']){
-  draft=text;await page.goto(url);const before=sends,stopped=stops;
-  await assert.rejects(new ChatGptBrowserDriver(surface,protocolBuild('draft-recovery')).execute({request,renderedPrompt:prompt,signal:AbortSignal.timeout(10000),emit:()=>{}}),{code:'external_interference'});
-  assert.equal(await composerText(await activeComposer(page)),text);assert.equal(sends,before);assert.equal(stops,stopped);
+  await new ChatGptBrowserDriver(surface,protocolBuild('draft-recovery'),undefined,false).execute({request,renderedPrompt:prompt,signal:AbortSignal.timeout(25000),emit:()=>{}});
+  assert.equal(sends,before+1);
+  assert.equal(normalize(await page.locator('[data-user-message-bubble]').textContent()),normalize(prompt));
+  assert.equal(await composerText(await activeComposer(page)),'');
  }
  const cachePath=join(profile,'connector-cache.json'),journalPath=cachePath+'.drafts.json',account=request.expectedAccountFingerprint;
  const combined:ExecuteActionRequest={...request,actionId:'new-retry',prompt:{kind:'offline_combined',goalRevision:1,batchId:'batch',messages:[{id:'one',markdown:'Work on the next verified task'}]}};
@@ -57,9 +50,12 @@ try {
  journal.prepare(account,url,'interrupted-before-send',combinedPrompt);draft=combinedPrompt;await page.goto(url);const before=sends;
  await new ChatGptBrowserDriver(surface,protocolBuild('draft-recovery'),cachePath).execute({request:combined,renderedPrompt:combinedPrompt,signal:AbortSignal.timeout(25000),emit:()=>{}});
  assert.equal(sends,before+1,'a new driver recovers the recorded unsent draft once');
- journal.prepare(account,url,'uncertain-send',combinedPrompt);journal.beforeSend('uncertain-send');draft=combinedPrompt;await page.goto(url);
- await assert.rejects(new ChatGptBrowserDriver(surface,protocolBuild('draft-recovery'),cachePath).execute({request:combined,renderedPrompt:combinedPrompt,signal:AbortSignal.timeout(10000),emit:()=>{}}),{code:'external_interference'});
- assert.equal(sends,before+1,'an uncertain send with user messages must not be replayed');
- assert.equal(await composerText(await activeComposer(page)),combinedPrompt);
- console.log(JSON.stringify({ok:true,invisibleMarkupIgnored:true,staleAutomationDraftRecovered:true,editedDraftPreserved:true,sends}));
+ const previousPrompt=renderActionPrompt({kind:'offline_combined',goalRevision:1,batchId:'old-batch',messages:[{id:'old',markdown:'Previously submitted instructions'}]});
+ journal.prepare(account,url,'uncertain-send',previousPrompt);journal.beforeSend('uncertain-send');
+ draft=previousPrompt;await page.goto(url);
+ await new ChatGptBrowserDriver(surface,protocolBuild('draft-recovery'),cachePath).execute({request:combined,renderedPrompt:combinedPrompt,signal:AbortSignal.timeout(25000),emit:()=>{}});
+ assert.equal(sends,before+2);
+ assert.equal(normalize(await page.locator('[data-user-message-bubble]').textContent()),normalize(combinedPrompt),'Send the current action without replaying the old draft');
+ console.log(JSON.stringify({ok:true,invisibleMarkupIgnored:true,existingDraftsReplaced:true,oldDraftNotReplayed:true,sends}));
+
 } finally {await context.unrouteAll({behavior:'ignoreErrors'});await context.close();await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:250});}

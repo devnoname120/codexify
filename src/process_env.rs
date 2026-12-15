@@ -74,12 +74,14 @@ mod tests {
     fn untrusted_children_explicitly_remove_the_referenced_tunnel_key() {
         let mut config = default_config(PathBuf::from("/tmp"));
         config.openai_tunnel = Some(OpenAiTunnelConfig {
+            enabled: true,
             tunnel_id: "tunnel_0123456789abcdefghijklmnopqrstuv".into(),
             api_key_ref: "env:PRIVATE_TUNNEL_KEY".into(),
             organization_id: None,
             client_path: None,
         });
         config.additional_openai_tunnels.push(OpenAiTunnelConfig {
+            enabled: false,
             tunnel_id: "tunnel_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
             api_key_ref: "env:SECOND_PRIVATE_TUNNEL_KEY".into(),
             organization_id: None,

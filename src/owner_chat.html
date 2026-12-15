@@ -419,12 +419,9 @@ dialog:modal{box-sizing:border-box;block-size:fit-content;margin:auto;inset-bloc
   function saveAgentGroups(){try{localStorage.setItem("owner-chat-agent-groups-v1",JSON.stringify(agentGroupOpen));}catch{}}
   try { if (localStorage.getItem("owner-chat-list-view-v1") === "recent") listMode = "recent"; } catch {}
   const chatIdPattern = /^[0-9a-f]{64}$/;
-  let accountPlan = null;
   function displayModelLabel(model) {
     if (model.id === "gpt-6-astra") return "GPT-6 Astra";
-    if (/\b(?:Sol|Luna|Astra)\b/i.test(model.label || "")) return model.label;
-    const suffix = accountPlan?.kind === "free" || accountPlan?.kind === "go" ? " Luna" : accountPlan?.kind === "pro" ? " Sol" : "";
-    return (model.label || model.id).replace(/^(GPT[-\s]?\d+(?:\.\d+)?)/i, "$1" + suffix);
+    return model.label || savedModelLabel(model.id);
   }
   function descendingEfforts(model) {
     // Discovery follows ChatGPT's slider from lowest to highest, including new labels.
@@ -943,12 +940,20 @@ dialog:modal{box-sizing:border-box;block-size:fit-content;margin:auto;inset-bloc
       if (!state?.enabled) { showSettings(false); return; }
       renderAgentsMode(state.agents?.allowDelegation === true, state.agents?.children?.filter(child=>child.retiredAtMs==null).length || 0);
       const waitingForBrowser = Number.isSafeInteger(state.action?.cooldownUntilMs);
+      const activityHoldUntil = Number.isSafeInteger(state.activityHold?.untilMs) ? state.activityHold.untilMs : null;
+      const activityHoldSeconds = activityHoldUntil ? Math.max(0, Math.ceil((activityHoldUntil - Date.now() - clockOffset) / 1000)) : 0;
+      const activityHeld = activityHoldSeconds > 0 && state.action?.status === "queued" && !state.action?.bypassConversationCooldown;
+      const formatWaitDuration = secs => secs >= 60 ? (secs % 60 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${Math.floor(secs / 60)}m`) : `${secs}s`;
       const automaticRetry = !waitingForBrowser && Number.isSafeInteger(state.action?.automaticRetryAtMs);
+      const waitingSendAt = Number.isSafeInteger(state.waitingSend?.sentAtMs) ? state.waitingSend.sentAtMs : null;
+      const waitingSendElapsed = waitingSendAt ? Math.max(0, Math.floor((Date.now() + clockOffset - waitingSendAt) / 1000)) : 0;
+      const waitingSendRetryAt = Number.isSafeInteger(state.waitingSend?.retryAtMs) ? state.waitingSend.retryAtMs : null;
+      const waitingSendRetrySeconds = waitingSendRetryAt ? Math.max(0, Math.ceil((waitingSendRetryAt - Date.now() - clockOffset) / 1000)) : 0;
       const presenceState = presence(state.presence?.lastAgentCallAtMs, Date.now() + clockOffset, state.presence?.agentWaitingUntilMs, state.presence?.agentPresenceUntilMs, state.presence?.agentIdleUntilMs);
       nodes.presence.textContent = sentenceCase(presenceState);
       nodes.queue.hidden = !Number.isSafeInteger(state.queue?.position);
       nodes.queue.textContent = nodes.queue.hidden ? "" : `· Queue ${state.queue.position} of ${state.queue.total}`;
-      nodes.action.textContent = waitingForBrowser ? "Waiting for browser" : automaticRetry ? "Retrying automatically" : sentenceCase(state.action?.status || state.live?.phase || "idle");
+      nodes.action.textContent = activityHeld ? "Paused by activity guard" : waitingForBrowser ? "Waiting for browser" : automaticRetry ? "Retrying automatically" : sentenceCase(state.action?.status || state.live?.phase || "idle");
       const companion = state.companion || {};
       const pairing = state.pairing || { status:"unpaired" };
       const verified = pairing.status === "verified";
@@ -998,13 +1003,15 @@ dialog:modal{box-sizing:border-box;block-size:fit-content;margin:auto;inset-bloc
         nodes.goalStatus.textContent = `Goal active · Checking blocker (${Math.min(3,state.blockerAudit.attempts)}/3): ${state.blockerAudit.reason}`;
       }
       const retryMode = state.action && "retryMode" in state.action ? state.action.retryMode : state.action?.status === "failed" && state.action.kind !== "pair_verify" ? "retry" : null;
+      const canDoNow = Boolean((waitingForBrowser || activityHeld) && (state.action?.canRunNow || retryMode));
+      const doNowMode = waitingForBrowser || activityHeld;
       const inlineRetry = byId("automation-retry-inline");
-      inlineRetry.hidden = !retryMode;
-      inlineRetry.disabled = !retryMode;
-      inlineRetry.textContent = waitingForBrowser ? "Do now" : retryMode === "continue_goal" ? "Continue" : "Retry";
-      inlineRetry.setAttribute("aria-label", waitingForBrowser ? "Do now" : retryMode === "continue_goal" ? "Continue goal now" : "Retry now");
-      inlineRetry.title = waitingForBrowser ? "Run now without waiting for the shared browser cooldown" : retryMode === "continue_goal" ? "Continue without resending previously submitted messages" : "Retry now instead of waiting";
-      const retryLabel = waitingForBrowser ? "Do now" : retryMode === "continue_goal" ? "Continue goal" : "Retry failed action";
+      inlineRetry.hidden = !(retryMode || canDoNow);
+      inlineRetry.disabled = !(retryMode || canDoNow);
+      inlineRetry.textContent = doNowMode ? "Do now" : retryMode === "continue_goal" ? "Continue" : "Retry";
+      inlineRetry.setAttribute("aria-label", doNowMode ? "Do now" : retryMode === "continue_goal" ? "Continue goal now" : "Retry now");
+      inlineRetry.title = activityHeld ? "Run this queued action now and bypass the automatic activity guard" : waitingForBrowser ? "Run now without waiting for the shared browser cooldown" : retryMode === "continue_goal" ? "Continue without resending previously submitted messages" : "Retry now instead of waiting";
+      const retryLabel = doNowMode ? "Do now" : retryMode === "continue_goal" ? "Continue goal" : "Retry failed action";
       byId("goal-retry").hidden = !goalNeedsAttention || Boolean(retryMode);
       byId("goal-retry").disabled = !retryMode && (state.action?.kind === "pair_verify" ? nodes.pair.disabled : nodes.reveal.disabled);
       byId("goal-retry").textContent = retryMode === "continue_goal" ? "Continue" : retryMode ? "Retry" : state.action?.kind === "pair_verify" ? "Pair again" : "ChatGPT";
@@ -1019,6 +1026,9 @@ dialog:modal{box-sizing:border-box;block-size:fit-content;margin:auto;inset-bloc
       const cooldownSeconds = waitingForBrowser ? Math.max(0,Math.ceil((state.action.cooldownUntilMs-Date.now()-clockOffset)/1000)) : 0;
       const queuePosition = Number.isSafeInteger(state.queue?.position) && state.queue.position > 0 ? ` (position in queue: ${state.queue.position})` : "";
       const waitingStatus = cooldownSeconds ? `Conversation loading available in ${cooldownSeconds}s${queuePosition}.` : `Waiting for the shared browser${queuePosition}.`;
+      const activityHoldStatus = activityHeld ? `Automatic wakes paused by activity guard${state.activityHold?.reason ? ` (${state.activityHold.reason})` : ""}. Resumes in ${formatWaitDuration(activityHoldSeconds)}${queuePosition}.` : "";
+      const waitingForAgent = Boolean(waitingSendAt && waitingSendElapsed >= 60 && !activityHeld && !waitingForBrowser && !automaticRetry && !actionNeedsAttention && !pairingWaiting);
+      const waitingForAgentStatus = waitingForAgent ? `Message sent to ChatGPT ${formatWaitDuration(waitingSendElapsed)} ago; no tool calls yet.${waitingSendRetrySeconds ? ` Retrying automatically in ${formatWaitDuration(waitingSendRetrySeconds)}.` : ""}${retryMode === "continue_goal" ? " You can also continue now." : ""}` : "";
       nodes.liveStatus.textContent = automaticRetry ? retryStatus : cooldown && (!state.live?.status || state.live.status === state.action?.lastError) ? cooldown.message : state.live?.status || state.action?.lastError || "";
       nodes.liveCommentary.textContent = state.live?.commentary || "";
       nodes.liveAnswer.textContent = state.live?.answer || state.action?.lastStableAnswer || "";
@@ -1026,10 +1036,10 @@ dialog:modal{box-sizing:border-box;block-size:fit-content;margin:auto;inset-bloc
       const canCancel = Boolean(state.action?.id) && (state.action.status === "queued" || actionFailed || pairingWaiting || state.action.status === "unverified" && Boolean(state.action.lastError));
       nodes.cancelAction.disabled = !canCancel;
       nodes.cancelAction.textContent = actionFailed ? "Cancel failed action" : "Cancel queued action";
-      nodes.retryAction.disabled = !retryMode;
+      nodes.retryAction.disabled = !(retryMode || canDoNow);
       nodes.retryAction.textContent = retryLabel;
       const wake = Object.hasOwn(state,"wake") ? state.wake : chat?.automationWake;
-      const queuedWake = state.action?.status === "queued" && state.action.kind !== "pair_verify" || wake?.phase === "queued";
+      const queuedWake = state.action?.status === "queued" && state.action.kind !== "pair_verify" || wake?.phase === "queued" || wake?.phase === "paused";
       const showWait = !goal && queuedWake && !actionFailed && !pairingWaiting;
       byId("conversation-wait-bar").hidden = !showWait;
       if (showWait) {
@@ -1037,18 +1047,19 @@ dialog:modal{box-sizing:border-box;block-size:fit-content;margin:auto;inset-bloc
         const deadline = state.action?.bypassConversationCooldown ? null : state.waitUntilMs ?? state.action?.cooldownUntilMs;
         const seconds = Number.isSafeInteger(deadline) ? Math.max(0,Math.ceil((deadline-Date.now()-clockOffset)/1000)) : 0;
         const waitText=(name,text)=>{const node=byId(name);if(node.textContent!==text)node.textContent=text;};
-        waitText("conversation-wait-title",stopped ? "Browser stopped" : seconds ? "Waiting for browser" : "Queued to wake");
-        waitText("conversation-wait-time",stopped ? "Start the browser to continue." : seconds ? `Available in ${seconds}s.` : state.action?.bypassConversationCooldown ? "Runs next when the browser is available." : state.action?.status !== "queued" ? "Preparing the wake-up request." : "Waiting for the shared browser.");
+        waitText("conversation-wait-title",stopped ? "Browser stopped" : activityHeld ? "Paused by activity guard" : seconds ? "Waiting for browser" : "Queued to wake");
+        waitText("conversation-wait-time",stopped ? "Start the browser to continue." : activityHeld ? `${state.activityHold?.reason ? `${state.activityHold.reason}. ` : ""}Resumes in ${formatWaitDuration(activityHoldSeconds)}.` : seconds ? `Available in ${seconds}s.` : state.action?.bypassConversationCooldown ? "Runs next when the browser is available." : state.action?.status !== "queued" ? "Preparing the wake-up request." : "Waiting for the shared browser.");
         waitText("conversation-wait-position",Number.isSafeInteger(state.queue?.position) && state.queue.position > 0 ? `Position in queue: ${state.queue.position}${Number.isSafeInteger(state.queue.total)?` of ${state.queue.total}`:""}` : "");
         const now = byId("conversation-wait-now"), cancel = byId("conversation-wait-cancel");
         now.textContent = waitOperation === "now" ? (stopped?"Starting…":"Running…") : stopped ? "Start browser" : "Do now";
         now.disabled = Boolean(waitOperation) || !stopped && !(state.action?.canRunNow || retryMode);
-        now.title = stopped ? "Start the shared browser" : now.disabled ? "The wake-up request is still being prepared" : "Run this queued request now without waiting for the browser cooldown";
+        now.title = stopped ? "Start the shared browser" : now.disabled ? "The wake-up request is still being prepared" : activityHeld ? "Run this queued request now and bypass the automatic activity guard" : "Run this queued request now without waiting for the browser cooldown";
         cancel.disabled = Boolean(waitOperation);
         cancel.textContent = waitOperation === "cancel" ? "Cancelling…" : "Cancel";
         cancel.title = "Cancel this wake-up and keep the message";
       }
-      if (waitingForBrowser) setStateError(waitingStatus,true);
+      if (activityHeld) setStateError(activityHoldStatus,true);
+      else if (waitingForBrowser) setStateError(waitingStatus,true);
       else if (pairingWaiting || verified && state.action?.kind === "pair_verify") setStateError("");
       else if (pairingSubmissionError) setStateError(pairingSubmissionError);
       else if (automaticRetry) setStateError(`${failure ? failure + " " : ""}${retryStatus}`);
@@ -1059,6 +1070,7 @@ dialog:modal{box-sizing:border-box;block-size:fit-content;margin:auto;inset-bloc
         const nextStep = retryMode === "retry" ? `${preparation}${exhausted}Use Retry to try again. The message was not sent.` : retryMode === "continue_goal" ? `${exhausted}Use Continue to start another goal turn. Previously submitted messages will not be resent.` : state.action?.kind === "pair_verify" ? pairing.creatingChat ? "Use Retry setup to recover this managed conversation automatically." : "Use Retry chat pairing to create a new verification request." : "Open in ChatGPT to check whether the message was sent before sending it again.";
         setStateError(`${failure} ${nextStep}`);
       } else if (state.action?.lastError) setStateError(failure);
+      else if (waitingForAgent) setStateError(waitingForAgentStatus,true);
       else setStateError("");
       if (waitFailure && waitFailure.actionId !== state.action?.id) waitFailure = null;
       if (waitFailure && !pairingSubmissionError) setStateError(waitFailure.message);
@@ -1439,7 +1451,10 @@ dialog:modal{box-sizing:border-box;block-size:fit-content;margin:auto;inset-bloc
     nodes.toggleGoal.addEventListener("click", () => run(async () => { await goalCommand(current?.goal?.status === "active" ? "/goal stop" : "/goal run"); }));
     nodes.clearGoal.addEventListener("click", () => run(async () => { await goalCommand("/goal clear"); }));
     nodes.cancelAction.addEventListener("click", () => run(async () => { await post("action/cancel", { requestId:requestId("cancel"), actionId:current.action.id }); pairingSubmissionError = ""; }));
-    nodes.retryAction.addEventListener("click", () => run(async () => { await post("action/retry", { requestId:requestId("retry"), actionId:current.action.id }); }));
+    nodes.retryAction.addEventListener("click", () => run(async () => {
+      const endpoint = !current?.action?.retryMode && current?.action?.canRunNow ? "action/now" : "action/retry";
+      await post(endpoint, { requestId:requestId("retry"), actionId:current.action.id });
+    }));
     byId("automation-retry-inline").addEventListener("click", () => nodes.retryAction.click());
     byId("automation-replace-chat").addEventListener("click",()=>run(async()=>{
       await post("replace-conversation",{requestId:requestId("replace-chat"),actionId:current.action.id});
@@ -1498,7 +1513,7 @@ dialog:modal{box-sizing:border-box;block-size:fit-content;margin:auto;inset-bloc
     timer = setInterval(() => { if (!document.hidden) { void refreshState({ quiet:true }); if (!byId("agents-editor").hidden && !agentsSubmitting && Date.now() - agentsRefreshedAt >= 5000) void refreshAgents().catch(error => { if (!closed) { byId("agents-status").textContent = error.message || "Team status is unavailable."; byId("agents-status").dataset.error = "true"; } }); } }, 1500);
     const metricsTimer = setInterval(() => {
       if (!document.hidden) {
-        if (current && (Number.isSafeInteger(current.waitUntilMs) || Number.isSafeInteger(current.action?.cooldownUntilMs) || conversationCooldown(current.action, Date.now() + clockOffset))) render(current);
+        if (current && (Number.isSafeInteger(current.waitUntilMs) || Number.isSafeInteger(current.activityHold?.untilMs) || Number.isSafeInteger(current.waitingSend?.sentAtMs) || Number.isSafeInteger(current.action?.cooldownUntilMs) || conversationCooldown(current.action, Date.now() + clockOffset))) render(current);
         else updateGoalMetrics();
       }
     }, 1000);
@@ -2154,7 +2169,7 @@ dialog:modal{box-sizing:border-box;block-size:fit-content;margin:auto;inset-bloc
   });
   bindBackdrop(newDialog, () => { if (!newBusy) newDialog.close(); });
   startOwnerPwa({bindBackdrop});
-  startGlobalSettings({api,bindBackdrop,getChats:()=>chats,onOpenChat:id=>select(id),onReadiness:value=>{runtimeLoading=value;controller?.setLoading(value);},onPlan:plan=>{accountPlan=plan;if(newCatalog)for(const option of newNode("model").options){const model=newCatalog.models.find(model=>model.id===option.value);if(model)option.textContent=displayModelLabel(model);}}});
+  startGlobalSettings({api,bindBackdrop,getChats:()=>chats,onOpenChat:id=>select(id),onReadiness:value=>{runtimeLoading=value;controller?.setLoading(value);}});
   search.addEventListener("input", () => {
     clearTimeout(searchTimer); ++listRequest; pendingList = null; renderList();
     searchTimer = setTimeout(refresh, 200);

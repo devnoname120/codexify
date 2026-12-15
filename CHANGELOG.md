@@ -6,6 +6,29 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-15
+
+### Added
+
+- Support naming and disabling/re-enabling OpenAI Secure MCP tunnels without removing them.
+- Surface elapsed wait time, automatic retry countdown, and an inline manual Continue button for unanswered accepted goal sends.
+- Expose automatic browser activity circuit-breaker hold status in the chat UI and API.
+
+### Changed
+
+- Remove the Fast Setup settings toggle while keeping quickstart defaults and `codexify config fast-setup`.
+- Replace hardcoded model lists with dynamic ChatGPT model discovery (placing GPT-6 Astra above GPT-6 Sol when available).
+- Automatically clear leftover ChatGPT composer drafts instead of failing on draft guards.
+
+### Fixed
+
+- Fix automatic browser activity circuit-breaker spin loops, deferral overcounting, and manual Retry overrides.
+- Fix startup hang when `onPlan` is omitted from `startGlobalSettings`.
+- Prevent pre-Send tool calls from falsely completing newly sent goal turns.
+- Prevent old idle chats from starving `file_materialization_pending` approval probes.
+- Prevent managed browser operations from stealing desktop focus.
+- Classify rate-limited flat effort menus and locked power sliders as `rate_limited` instead of generic `Browser companion operation failed`.
+
 ## [2.5.0] - 2026-11-22
 
 ### Added

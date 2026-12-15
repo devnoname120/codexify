@@ -10,9 +10,9 @@ import {canonicalChatGptConversationUrl} from "./protocol";
 import {stopControls} from "./stop-controls";
 import {assertNewChatDraft} from "./new-chat";
 
-/** Recover a stuck editor only before insertion/Send, never discard a user draft. */
+/** Recover a stuck editor before Send. Only a managed send can replace a draft. */
 export async function refreshConversationEditor(page:Page,expectedUrl:string,account:string,signal:AbortSignal,
-  progress:(step:"started"|"document_loaded"|"ready")=>void,draft?:{projectUrl:string|null}):Promise<void> {
+  progress:(step:"started"|"document_loaded"|"ready")=>void,draft?:{projectUrl:string|null},clearDraft?:()=>Promise<unknown>):Promise<void> {
   const assertTarget=async()=>{
     signal.throwIfAborted();
     await throwIfSessionAttention(page);
@@ -22,9 +22,10 @@ export async function refreshConversationEditor(page:Page,expectedUrl:string,acc
       throw new BrowserCompanionError("ChatGPT changed conversations before editor recovery","external_interference");
     if((await readChatGptAccount(page)).fingerprint!==account)
       throw new BrowserCompanionError("ChatGPT account changed before editor recovery","authentication_required");
-    await ensureEmptyOwnedComposer(await activeComposer(page,1_000,signal));
     if(await stopControls(page).count())
       throw new BrowserCompanionError("ChatGPT's prior response is still running; editor refresh deferred before Send","editor_unavailable");
+    if(clearDraft)await clearDraft();
+    else await ensureEmptyOwnedComposer(await activeComposer(page,1_000,signal));
   };
   await assertTarget();
   progress("started");

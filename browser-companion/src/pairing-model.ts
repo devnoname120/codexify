@@ -24,7 +24,7 @@ export async function selectPairingMedium(page: Page, signal: AbortSignal): Prom
 async function selectPairingMediumInner(page: Page, signal: AbortSignal): Promise<PairingMediumSelection> {
   const composer = await browserStage("composer_lookup","ChatGPT did not expose one editable pairing composer",()=>activeComposer(page, 10_000, signal));
   const control = await requireChatGptEffortControl(composer.locator("xpath=ancestor::form[1]"),signal);
-  const activate=(operationSignal=signal)=>browserStage("picker_open","ChatGPT did not open its pairing effort picker",()=>activateChatGptEffortMenu(page,control,{signal:operationSignal}));
+  const activate=(operationSignal=signal)=>browserStage("picker_open","ChatGPT did not open its pairing effort picker",()=>activateChatGptEffortMenu(page,control,{signal:operationSignal,effort:"medium"}));
   const close=()=>control.press("Escape",{timeout:1_000}).catch(()=>{});
   const checkedFamily = async (menu: Awaited<ReturnType<typeof activateChatGptEffortMenu>>,operationSignal=signal) => {
     const {value:rows}=await withChatGptModelOptions(menu,()=>activate(operationSignal),async(_scope,rows)=>rows,{signal:operationSignal});

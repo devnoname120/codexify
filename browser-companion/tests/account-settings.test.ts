@@ -1,7 +1,7 @@
 import {expect,spyOn,test} from "bun:test";
 import {classifyPlan,completeAccountPlan,readBillingPlan,refreshConnectorTools} from "../src/account-settings";
 import {navigatePage} from "../src/navigation";
-import {ConversationCooldownError} from "../src/errors";
+import {BrowserCompanionError,ConversationCooldownError} from "../src/errors";
 import {chromium} from "patchright";
 import {join} from "node:path";
 import {privateChromeExecutable} from "../src/chrome-executable";
@@ -27,7 +27,7 @@ test("model display names come from the picker when it names the family",()=>{
  expect(modelsFromDiscoveredEfforts("5.6",efforts,"GPT-5.6 Luna")[0]!.label).toBe("GPT-5.6 Luna");
  expect(modelsFromDiscoveredEfforts("5.6",efforts,"GPT-5.6 Sol")[0]!.label).toBe("GPT-5.6 Sol");
  expect(modelsFromDiscoveredEfforts("5.6",efforts)[0]!.label).toBe("GPT-5.6");
- expect(chatGptModelSelectionMatches(["5.6 Luna Instant, 1 of 2"],"5.6","low",true,"GPT-5.6 Luna")).toBeTrue();
+ expect(chatGptModelSelectionMatches(["5.6 Luna Instant, 1 of 2"],"gpt-5.6-luna","low",true,"GPT-5.6 Luna")).toBeTrue();
 });
 
 async function expectFailure(promise:Promise<unknown>,message:string):Promise<void> {
@@ -75,7 +75,14 @@ test.skipIf(process.env.CODEXIFY_TEST_BROWSER_COMPANION_CHROME!=="1")("passive p
     expect((await driver.accountPlan('startup-one')).label).toBe('Pro');expect(page.url()).toBe(original);
     await driver.accountPlan('startup-one');expect(billingReads-before).toBe(0);
     await driver.accountPlan('startup-two');expect(billingReads-before).toBe(0);expect(page.url()).toBe(original);
-    await driver.refreshConnector('Fixture connector');expect(page.url()).toBe(original);expect(refreshes).toBe(4);
+    const stalledRead=spyOn(page,'evaluate').mockRejectedValueOnce(new BrowserCompanionError(
+      "Browser observation did not settle; the current browser and draft were preserved","editor_unavailable"));
+    try {
+      await driver.refreshConnector('Fixture connector');
+    } finally {
+      stalledRead.mockRestore();
+    }
+    expect(page.url()).toBe(original);expect(refreshes).toBe(4);
     const permissionBeforeCached=permissionVisits;visits.length=0;
     await driver.refreshConnector('Fixture connector');expect(visits).toEqual(['/settings/plugins-settings/plugin_asdk_app_fixture','/c/original']);
     expect(permissionVisits).toBe(permissionBeforeCached);expect(refreshes).toBe(5);

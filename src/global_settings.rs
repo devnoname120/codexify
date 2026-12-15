@@ -289,11 +289,9 @@ pub fn snapshot(config: &AppConfig) -> Result<Value, String> {
         return Err("Configuration must contain a JSON object".into());
     }
     let defaults = crate::config::settings_defaults(config, &document);
-    let fast_setup = crate::fast_setup::snapshot(&document, &defaults);
     Ok(
         json!({"path":path,"raw":raw,"document":document,"revision":revision(raw.as_bytes()),
         "defaults":defaults,
-        "fastSetup":fast_setup,
         "fieldSchema":serde_json::from_str::<Value>(include_str!("../codexify.config.example.json")).expect("bundled field schema"),
         "defaultLabels":{"workDir":"Required","skills.dirs":"Automatic discovery",
         "experimental.forceIdempotentToolAnnotations":"Keep tool hints"},
@@ -399,6 +397,15 @@ pub fn save(
     let mut previous: Value = serde_json::from_str(&before).map_err(|error| error.to_string())?;
     let mut next = saved["document"].clone();
     for value in [&mut previous, &mut next] {
+        // Tunnel names are display labels read directly from saved settings.
+        if let Some(tunnel) = value.get_mut("openaiTunnel").and_then(Value::as_object_mut) {
+            tunnel.remove("name");
+        }
+        if let Some(tunnels) = value.get_mut("openaiTunnels").and_then(Value::as_array_mut) {
+            for tunnel in tunnels.iter_mut().filter_map(Value::as_object_mut) {
+                tunnel.remove("name");
+            }
+        }
         if let Some(chat) = value.get_mut("agentChat").and_then(Value::as_object_mut) {
             chat.remove("defaultMessageMode");
             chat.remove("rolloutReminderInterval");
@@ -646,7 +653,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fast_setup_is_one_validated_save_and_preserves_custom_model_limits() {
+    fn tunnel_names_save_without_a_restart_or_tool_refresh() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.json");
+        let mut config = crate::config::default_config(root.path().to_owned());
+        config.loaded_config_path = Some(path.clone());
+        for field in ["openaiTunnel", "openaiTunnels"] {
+            let mut tunnel = json!({
+                "tunnelId": "tunnel_0123456789abcdef0123456789abcdef",
+                "apiKeyRef": "env:FIXTURE_KEY",
+                "enabled": false
+            });
+            let wrap = |value| {
+                if field == "openaiTunnels" {
+                    json!([value])
+                } else {
+                    value
+                }
+            };
+            std::fs::write(
+                &path,
+                json!({"schemaVersion": 1, "workDir": root.path(), "codexMcp": {"enabled": false},
+                    (field): wrap(tunnel.clone())})
+                .to_string(),
+            )
+            .unwrap();
+            let before = snapshot(&config).unwrap();
+            tunnel["name"] = json!("My Work tunnel");
+            let expected = wrap(tunnel);
+            let saved = save(
+                &config,
+                before["revision"].as_str().unwrap(),
+                None,
+                Some(Map::from_iter([(field.into(), expected.clone())])),
+            )
+            .unwrap();
+            assert_eq!(saved["document"][field], expected);
+            assert_eq!(saved["restartRequired"], false);
+            assert_eq!(saved["schemaRefreshRequired"], false);
+        }
+    }
+
+    #[test]
+    fn batch_save_is_atomic_and_preserves_unrelated_model_limits() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("config.json");
         let limits = json!([{"model":"gpt-6-sol","effort":"high","minutes":42,"enabled":false}]);
@@ -661,8 +710,13 @@ mod tests {
         let mut config = crate::config::default_config(root.path().to_owned());
         config.loaded_config_path = Some(path.clone());
         let before = snapshot(&config).unwrap();
-        assert_eq!(before["fastSetup"]["applied"], false);
-        let changes = before["fastSetup"]["changes"].as_object().unwrap().clone();
+        let changes = json!({
+            "agentChat.defaultMessageMode": "steer",
+            "agentChat.features.agentTeams": true
+        })
+        .as_object()
+        .unwrap()
+        .clone();
         let saved = save(
             &config,
             before["revision"].as_str().unwrap(),
@@ -670,7 +724,6 @@ mod tests {
             Some(changes.clone()),
         )
         .unwrap();
-        assert_eq!(saved["fastSetup"]["applied"], true);
         assert_eq!(saved["restartRequired"], true);
         assert_eq!(saved["schemaRefreshRequired"], true);
         assert_eq!(

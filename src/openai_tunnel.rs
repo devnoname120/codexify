@@ -149,6 +149,7 @@ pub async fn start_for(
     config: &AppConfig,
     settings: &OpenAiTunnelConfig,
 ) -> anyhow::Result<RunningOpenAiTunnel> {
+    anyhow::ensure!(settings.enabled, "OpenAI tunnel is disabled");
     let control_plane_api_key = resolve_key_reference(&settings.api_key_ref)?;
     let internal_mcp_bearer = config
         .api_key
@@ -913,11 +914,26 @@ mod tests {
 
     fn settings() -> OpenAiTunnelConfig {
         OpenAiTunnelConfig {
+            enabled: true,
             tunnel_id: "tunnel_0123456789abcdef0123456789abcdef".into(),
             api_key_ref: "env:CONTROL_PLANE_API_KEY".into(),
             organization_id: Some("org_test".into()),
             client_path: None,
         }
+    }
+
+    #[tokio::test]
+    async fn disabled_tunnel_does_not_read_credentials_or_start() {
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::config::default_config(root.path().to_owned());
+        let mut tunnel = settings();
+        tunnel.enabled = false;
+        tunnel.api_key_ref = format!("file:{}", root.path().join("missing.key").display());
+        let result = start_for(&config, &tunnel).await;
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            "OpenAI tunnel is disabled"
+        );
     }
 
     #[test]

@@ -1630,6 +1630,14 @@ impl AgentAutomationSupervisor {
         self.activity.snapshot(now_ms)
     }
 
+    pub(crate) fn activity_hold_for_state(
+        &self,
+        state: &super::AutomationTaskState,
+        now_ms: u64,
+    ) -> Option<(u64, Option<String>)> {
+        state_activity_hold(state, &self.activity_snapshot(now_ms), now_ms)
+    }
+
     pub async fn queue_position(&self, task: &ConversationIdentity) -> Option<(usize, usize)> {
         let queue = self.queue.lock().await;
         let total = queue.len();
@@ -2154,6 +2162,7 @@ impl AgentAutomationSupervisor {
         }
         let mut approval_probed = false;
         let mut approval_recovery_probed = false;
+        let mut materialization_probed = false;
         for task in tasks {
             // A snapshot/queue scan may run while another page is submitting.
             // Do not replace that chat's persisted action underneath its Send.
@@ -2377,7 +2386,8 @@ impl AgentAutomationSupervisor {
             if check_approvals
                 && (!approval_probed
                     || state.action.status == AutomationActionStatus::ApprovalRequired
-                        && !approval_recovery_probed)
+                        && !approval_recovery_probed
+                    || activity.materialization_pending && !materialization_probed)
                 && !activity.agent_stop_requested
                 && (activity.materialization_pending
                     || state
@@ -2403,9 +2413,17 @@ impl AgentAutomationSupervisor {
                 } else {
                     activity.activity_sequence
                 };
-                approval_probed = true;
-                approval_recovery_probed |=
-                    state.action.status == AutomationActionStatus::ApprovalRequired;
+                if activity.materialization_pending {
+                    materialization_probed = true;
+                }
+                if state.action.status == AutomationActionStatus::ApprovalRequired {
+                    approval_recovery_probed = true;
+                }
+                if !activity.materialization_pending
+                    && state.action.status != AutomationActionStatus::ApprovalRequired
+                {
+                    approval_probed = true;
+                }
                 let setup_queued = self
                     .queue
                     .lock()
@@ -2452,12 +2470,22 @@ impl AgentAutomationSupervisor {
             } else {
                 activity.activity_sequence
             };
-            if task.store.reset_goal_recovery_after_activity(
-                &task.task,
-                &state,
-                activity_epoch,
-                activity_sequence,
-            )? {
+            let pre_send_activity = state.turn_renewal.send.as_ref().is_some_and(|send| {
+                state.action.id.as_deref() == Some(send.action_id.as_str())
+                    && send.pairing_generation == state.pairing.generation
+                    && Some(send.owner_generation) == state.pairing.verified_owner_generation
+                    && activity
+                        .last_call_at_ms
+                        .is_some_and(|last| last <= send.at_ms)
+            });
+            if !pre_send_activity
+                && task.store.reset_goal_recovery_after_activity(
+                    &task.task,
+                    &state,
+                    activity_epoch,
+                    activity_sequence,
+                )?
+            {
                 state = task.store.load(&task.task)?;
             }
             task.store.notify_state(&task.chat, &state).await;
@@ -2605,12 +2633,22 @@ impl AgentAutomationSupervisor {
             {
                 state = task.store.load(&task.task)?;
             }
+            let send_baseline_ms = state
+                .turn_renewal
+                .send
+                .as_ref()
+                .filter(|send| {
+                    state.action.id.as_deref() == Some(send.action_id.as_str())
+                        && send.pairing_generation == state.pairing.generation
+                        && Some(send.owner_generation) == state.pairing.verified_owner_generation
+                })
+                .map(|send| send.at_ms)
+                .or(state.action.updated_at_ms);
             if !activity.agent_stop_requested
                 && state.pairing.verified_owner_generation == Some(task.owner_generation)
                 && state.action.kind == Some(AutomationActionKind::OfflineGoal)
-                && state.action.updated_at_ms.is_some_and(|started| {
-                    activity.last_call_at_ms.is_some_and(|last| last > started)
-                })
+                && send_baseline_ms
+                    .is_some_and(|sent| activity.last_call_at_ms.is_some_and(|last| last > sent))
                 && (state.action.goal_turn_counted
                     || state
                         .goal_wake
@@ -3704,7 +3742,6 @@ impl AgentAutomationSupervisor {
         );
         let (events_tx, mut events_rx) = mpsc::unbounded_channel();
         let cancellation = CancellationToken::new();
-        self.activity.record_dispatch(activity_class, now_ms);
         let execute = self
             .executor
             .execute(execution.clone(), events_tx, cancellation.clone());
@@ -3832,6 +3869,7 @@ impl AgentAutomationSupervisor {
                     self.clear_live_if_action(&execution).await;
                     return Ok(Some(snapshot));
                 }
+                self.activity.record_dispatch(activity_class, now_ms);
                 if snapshot.send_accepted {
                     self.activity.record_send(now_ms);
                 }
@@ -3860,11 +3898,18 @@ impl AgentAutomationSupervisor {
                     && snapshot.attention.is_none()
                     && !pair_verification
                 {
+                    let send_at_ms = task
+                        .store
+                        .load(&task.task)
+                        .ok()
+                        .and_then(|s| s.turn_renewal.send)
+                        .filter(|s| s.action_id == execution.request.action_id)
+                        .map_or(now_ms, |s| s.at_ms);
                     task.store.record_browser_turn_send(
                         &task.task,
                         super::turn_renewal::TurnSend {
                             action_id: execution.request.action_id.clone(),
-                            at_ms: crate::markdown_chat::now_ms(),
+                            at_ms: send_at_ms,
                             model: snapshot.selected.as_ref().map(|s| s.model.clone()),
                             effort: snapshot.selected.as_ref().map(|s| s.effort.clone()),
                             pairing_generation: execution.request.pairing_generation,
@@ -3877,6 +3922,7 @@ impl AgentAutomationSupervisor {
                 snapshot
             }
             Err(error) => {
+                self.activity.record_dispatch(activity_class, now_ms);
                 let action_current = current_action_matches(&task, &execution)?;
                 if action_current && !pair_verification {
                     let state = task.store.load(&task.task)?;
@@ -4266,15 +4312,27 @@ impl AgentAutomationSupervisor {
         let tasks = self.tasks.read().await;
         let queue = self.queue.lock().await;
         queue.iter().any(|execution| {
-            !self.execution_has_lease(execution)
-                && tasks
-                    .get(&execution.task_key)
-                    .and_then(|task| task.store.load(&task.task).ok())
-                    .is_some_and(|state| {
-                        state
-                            .browser_cooldown_until_ms()
-                            .is_none_or(|until| now_ms >= until)
-                    })
+            if self.execution_has_lease(execution) {
+                return false;
+            }
+            let Some(state) = tasks
+                .get(&execution.task_key)
+                .and_then(|task| task.store.load(&task.task).ok())
+            else {
+                return false;
+            };
+            if state
+                .browser_cooldown_until_ms()
+                .is_some_and(|until| now_ms < until)
+            {
+                return false;
+            }
+            let class = activity_class(execution, state.agents.parent_task_key.is_some());
+            if let Some(until) = self.activity.held_until(class, now_ms) {
+                self.next_retry_scan_ms.fetch_min(until, Ordering::Relaxed);
+                return false;
+            }
+            true
         })
     }
 
@@ -5211,11 +5269,37 @@ fn execution_kind(execution: &AutomationExecution) -> AutomationActionKind {
     }
 }
 
+pub(crate) fn state_activity_hold(
+    state: &super::AutomationTaskState,
+    snapshot: &super::ActivitySnapshot,
+    now_ms: u64,
+) -> Option<(u64, Option<String>)> {
+    let until = snapshot
+        .breaker_open_until_ms
+        .filter(|&until| now_ms < until)?;
+    if !snapshot.breaker_open
+        || state.action.status != AutomationActionStatus::Queued
+        || state.action.bypass_conversation_cooldown
+    {
+        return None;
+    }
+    let held = matches!(
+        state.action.kind,
+        Some(AutomationActionKind::OfflineGoal | AutomationActionKind::TurnRenewal)
+    ) || (state.action.kind == Some(AutomationActionKind::PairVerify)
+        && state.pairing.creating_chat
+        && state.pairing.load_rate_limit_recovery);
+    held.then(|| (until, snapshot.breaker_reason.clone()))
+}
+
 fn activity_class(
     execution: &AutomationExecution,
     worker: bool,
 ) -> super::activity_guard::ActivityClass {
     use super::activity_guard::ActivityClass;
+    if execution.request.bypass_conversation_cooldown {
+        return ActivityClass::Owner;
+    }
     if execution.activity_epoch == "conversation-rollover" {
         return ActivityClass::Recovery;
     }
@@ -5336,6 +5420,192 @@ mod activity_policy_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn explicit_owner_bypass_overrides_breaker_hold() {
+        let guard = open_breaker();
+        let mut goal = execution(ActionPrompt::OfflineGoal { goal_revision: 1 });
+        goal.request.bypass_conversation_cooldown = true;
+        let mut renewal = execution(ActionPrompt::TaskContinuation {});
+        renewal.request.bypass_conversation_cooldown = true;
+        let mut rollover = execution(ActionPrompt::CreateChat {
+            continuation_token: "fixture".into(),
+            reference: "fixture".into(),
+            setup_reference: None,
+        });
+        rollover.activity_epoch = "conversation-rollover".into();
+        rollover.request.bypass_conversation_cooldown = true;
+        for execution in [goal, renewal, rollover] {
+            for worker in [false, true] {
+                let class = activity_class(&execution, worker);
+                assert_eq!(class, ActivityClass::Owner);
+                assert_eq!(guard.hold_until(class, 1_000_020), None);
+            }
+        }
+    }
+
+    struct StubExecutor {
+        waiting: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl AutomationExecutor for StubExecutor {
+        async fn execute(
+            &self,
+            execution: AutomationExecution,
+            _events: mpsc::UnboundedSender<CompanionEvent>,
+            _cancellation: CancellationToken,
+        ) -> Result<CompanionActionSnapshot, AutomationExecutionError> {
+            let waiting = self.waiting.load(Ordering::SeqCst);
+            Ok(CompanionActionSnapshot {
+                protocol_version: 1,
+                build: "stub".into(),
+                action_id: execution.request.action_id,
+                state: if waiting {
+                    CompanionActionState::Waiting
+                } else {
+                    CompanionActionState::Idle
+                },
+                send_accepted: !waiting,
+                canonical_url: None,
+                selected: None,
+                last_event_sequence: 0,
+                cooldown_until_ms: waiting.then_some(2_000_000),
+                attention: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn waiting_deferrals_do_not_count_and_held_queue_does_not_spin() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = crate::config::default_config(dir.path().to_path_buf());
+        config.memory.dir = Some(dir.path().display().to_string());
+        config.markdown_chat.enabled = true;
+        config.markdown_chat.offline_timeout_minutes = 1;
+        config.markdown_chat.automation.enabled = true;
+        config.markdown_chat.automation.auto_approve_tool_calls = false;
+        config.markdown_chat.automation.connector_name = "Fixture".into();
+        let store = Arc::new(AgentAutomationStore::for_config(&config).unwrap());
+        let task = ConversationIdentity::from_openai_session("activity-policy-worker").unwrap();
+        let chat = crate::markdown_chat::MarkdownChatStore::default()
+            .chat(
+                &config,
+                Some(&task),
+                &crate::exec_sessions::SessionState::new(),
+            )
+            .unwrap();
+        chat.ensure().await.unwrap();
+        let now = 1_000_000;
+        store
+            .set_selection(
+                &task,
+                "gpt-6-sol",
+                "high",
+                "catalog-1",
+                "fixture-account",
+                now,
+            )
+            .unwrap();
+        let issue = store
+            .issue_pairing(&task, "https://chatgpt.com/c/worker-1", 0, now)
+            .unwrap();
+        store
+            .record_pairing_canonical_url(
+                &task,
+                issue.generation,
+                "https://chatgpt.com/c/worker-1",
+                now + 1,
+            )
+            .unwrap();
+        store
+            .verify_pairing(&task, issue.generation, 0, &issue.reference, now + 2)
+            .unwrap();
+        let goal = store.set_goal(&task, "Work", now + 3).unwrap();
+        store.run_goal(&task, goal.revision, now + 4).unwrap();
+
+        let executor = Arc::new(StubExecutor {
+            waiting: std::sync::atomic::AtomicBool::new(true),
+        });
+        let supervisor = AgentAutomationSupervisor::new(
+            config.markdown_chat.automation.clone(),
+            executor.clone(),
+        );
+        supervisor
+            .register_task(AutomationTaskHandle::new(
+                task.clone(),
+                0,
+                store.clone(),
+                chat.clone(),
+            ))
+            .await
+            .unwrap();
+
+        // 1. A Waiting deferral must not increment loads or recoveries/worker_turns.
+        supervisor.scan_once(now + 10).await.unwrap();
+        assert!(supervisor.has_ready_action(now + 10).await);
+        supervisor.run_next(now + 10).await.unwrap().unwrap();
+        let after_wait = supervisor.activity_snapshot(now + 10);
+        assert_eq!(after_wait.totals.loads, 0);
+        assert_eq!(after_wait.totals.recoveries, 0);
+
+        // Clear waiting cooldown and run a real non-waiting execution.
+        let deferred_id = store.load(&task).unwrap().action.id.unwrap();
+        store
+            .run_queued_action_now(&task, &deferred_id, now + 11)
+            .unwrap();
+        executor.waiting.store(false, Ordering::SeqCst);
+        supervisor.scan_once(now + 11).await.unwrap();
+        supervisor.run_next(now + 11).await.unwrap().unwrap();
+        let after_send = supervisor.activity_snapshot(now + 11);
+        assert_eq!(after_send.totals.loads, 1);
+        assert_eq!(after_send.totals.sends, 1);
+
+        // 2. Open the breaker, advance past the 1m offline timeout (still inside
+        // the 15m breaker window), and let scan_once queue an automatic OfflineGoal.
+        for offset in 0..12 {
+            supervisor
+                .activity
+                .record_dispatch(ActivityClass::Recovery, now + 20 + offset);
+        }
+        let open_at = now + 35;
+        let until = supervisor
+            .activity_snapshot(open_at)
+            .breaker_open_until_ms
+            .unwrap();
+        let retry_now = open_at + 90_000;
+        assert!(retry_now < until);
+        supervisor.scan_once(retry_now).await.unwrap();
+        let queued_state = store.load(&task).unwrap();
+        assert_eq!(queued_state.action.status, AutomationActionStatus::Queued);
+        assert!(!queued_state.action.bypass_conversation_cooldown);
+        assert!(
+            supervisor
+                .activity_hold_for_state(&queued_state, retry_now)
+                .is_some()
+        );
+
+        assert!(!supervisor.has_ready_action(retry_now).await);
+        assert_eq!(supervisor.activity_snapshot(retry_now).held_actions, 0);
+        assert_eq!(
+            supervisor.retry_scan_delay(retry_now),
+            Duration::from_millis((until - retry_now).min(30_000))
+        );
+        supervisor.scan_once(until - 10_000).await.unwrap();
+        assert!(!supervisor.has_ready_action(until - 2_000).await);
+        assert_eq!(
+            supervisor.retry_scan_delay(until - 2_000),
+            Duration::from_secs(2)
+        );
+
+        // 3. Explicit owner "Do now" bypasses the open breaker immediately.
+        let queued_id = queued_state.action.id.unwrap();
+        supervisor
+            .run_queued_action_now(&task, &queued_id, retry_now + 1)
+            .await
+            .unwrap();
+        assert!(supervisor.has_ready_action(retry_now + 1).await);
     }
 }
 

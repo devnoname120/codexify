@@ -17,6 +17,7 @@ pub use recovery::{
     BrowserCompanionControl, BrowserRecoveryWorker, watch as watch_browser_companion,
 };
 pub(crate) use store::conversation_url_for_retry;
+pub(crate) use supervisor::state_activity_hold;
 
 pub use companion::{
     ActionPrompt, BrowserCompanionClient, COMPANION_KIND, CancelActionReceipt, CapabilityCatalog,

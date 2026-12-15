@@ -517,6 +517,8 @@ struct PartialExec {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PartialOpenAiTunnel {
+    enabled: Option<bool>,
+    name: Option<String>,
     tunnel_id: Option<String>,
     api_key_ref: Option<String>,
     client_path: Option<String>,
@@ -1516,6 +1518,15 @@ fn resolve_api_key_ref(raw: &str, field: &str) -> Result<String, String> {
     ))
 }
 
+fn validate_tunnel_name(name: Option<&str>, field: &str) -> Result<(), String> {
+    if name.is_some_and(|name| name.chars().count() > 80 || name.chars().any(char::is_control)) {
+        return Err(format!(
+            "{field}.name must be at most 80 characters with no control characters"
+        ));
+    }
+    Ok(())
+}
+
 fn resolve_openai_tunnel(
     file: Option<PartialOpenAiTunnel>,
     cli: &Cli,
@@ -1530,6 +1541,7 @@ fn resolve_openai_tunnel(
     }
 
     let file = file.unwrap_or_default();
+    validate_tunnel_name(file.name.as_deref(), "openaiTunnel")?;
     let tunnel_id = cli
         .openai_tunnel_id
         .clone()
@@ -1563,6 +1575,7 @@ fn resolve_openai_tunnel(
     }
 
     Ok(Some(OpenAiTunnelConfig {
+        enabled: file.enabled.unwrap_or(true),
         tunnel_id,
         api_key_ref,
         organization_id,
@@ -1596,6 +1609,7 @@ fn resolve_openai_tunnels(
     let mut resolved = Vec::with_capacity(entries.len());
     for (index, entry) in entries.into_iter().enumerate() {
         let field = format!("openaiTunnels[{index}]");
+        validate_tunnel_name(entry.name.as_deref(), &field)?;
         let tunnel_id = entry
             .tunnel_id
             .ok_or_else(|| format!("{field}.tunnelId is required"))?;
@@ -1625,6 +1639,7 @@ fn resolve_openai_tunnels(
             ));
         }
         resolved.push(OpenAiTunnelConfig {
+            enabled: entry.enabled.unwrap_or(true),
             tunnel_id,
             api_key_ref,
             organization_id,
@@ -2751,7 +2766,13 @@ mod tests {
             assert_keys(
                 tunnel,
                 &format!("openaiTunnels[{index}]"),
-                &["apiKeyRef", "clientPath", "organizationId", "tunnelId"],
+                &[
+                    "apiKeyRef",
+                    "clientPath",
+                    "enabled",
+                    "organizationId",
+                    "tunnelId",
+                ],
             );
         }
         let mcp_server_fields = [
@@ -4080,6 +4101,50 @@ mod tests {
             )
         );
         assert_eq!(std::fs::read(&config_path).unwrap(), source);
+    }
+
+    #[test]
+    fn disabled_tunnels_stay_configured_but_are_excluded_from_startup() {
+        let root = tempfile::tempdir().unwrap();
+        let config_path = root.path().join("config.json");
+        let mut first = json!({
+            "tunnelId": "tunnel_0123456789abcdef0123456789abcdef",
+            "apiKeyRef": "env:FIRST_KEY",
+            "enabled": false,
+        });
+        let second = json!({
+            "tunnelId": "tunnel_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "apiKeyRef": "env:SECOND_KEY",
+        });
+        for expected in [false, true] {
+            first["enabled"] = json!(expected);
+            let source = json!({"schemaVersion":1,"codexMcp":{"enabled":false},"openaiTunnels":[first,second]});
+            std::fs::write(&config_path, serde_json::to_vec(&source).unwrap()).unwrap();
+            let config = load_config(cli(root.path(), &config_path)).unwrap();
+            let saved: Vec<_> = config.configured_openai_tunnels().collect();
+            assert_eq!(saved.len(), 2);
+            assert_eq!(saved[0].api_key_ref, "env:FIRST_KEY");
+            assert_eq!(
+                config.enabled_openai_tunnels().count(),
+                1 + usize::from(expected)
+            );
+            assert!(saved[1].enabled);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&std::fs::read(&config_path).unwrap())
+                    .unwrap(),
+                source
+            );
+        }
+        first["enabled"] = json!(false);
+        std::fs::write(
+            &config_path,
+            json!({"schemaVersion":1,"codexMcp":{"enabled":false},"openaiTunnel":first})
+                .to_string(),
+        )
+        .unwrap();
+        let config = load_config(cli(root.path(), &config_path)).unwrap();
+        assert!(config.openai_tunnel.is_some());
+        assert_eq!(config.enabled_openai_tunnels().count(), 0);
     }
 
     #[test]

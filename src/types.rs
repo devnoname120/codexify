@@ -680,6 +680,7 @@ impl McpServerSpec {
 /// Configuration for OpenAI's outbound Secure MCP Tunnel runtime.
 #[derive(Debug, Clone)]
 pub struct OpenAiTunnelConfig {
+    pub enabled: bool,
     pub tunnel_id: String,
     /// A secret reference accepted by tunnel-client, never a literal API key.
     pub api_key_ref: String,
@@ -967,5 +968,9 @@ impl AppConfig {
         self.openai_tunnel
             .iter()
             .chain(self.additional_openai_tunnels.iter())
+    }
+    pub fn enabled_openai_tunnels(&self) -> impl Iterator<Item = &OpenAiTunnelConfig> {
+        self.configured_openai_tunnels()
+            .filter(|tunnel| tunnel.enabled)
     }
 }

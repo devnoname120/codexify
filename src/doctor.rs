@@ -810,12 +810,9 @@ async fn health_check(
 }
 
 fn tunnel_credential_check(config: &AppConfig) -> DoctorCheck {
-    let tunnels = config.configured_openai_tunnels().collect::<Vec<_>>();
+    let tunnels = config.enabled_openai_tunnels().collect::<Vec<_>>();
     if tunnels.is_empty() {
-        return DoctorCheck::skipped(
-            "openai_tunnel_credential",
-            "OpenAI tunnel mode is not configured",
-        );
+        return DoctorCheck::skipped("openai_tunnel_credential", "No OpenAI tunnels are enabled");
     }
     let failures = tunnels
         .iter()
@@ -848,12 +845,9 @@ fn tunnel_credential_check(config: &AppConfig) -> DoctorCheck {
 }
 
 async fn tunnel_runtime_check(config: &AppConfig) -> DoctorCheck {
-    let tunnels = config.configured_openai_tunnels().collect::<Vec<_>>();
+    let tunnels = config.enabled_openai_tunnels().collect::<Vec<_>>();
     if tunnels.is_empty() {
-        return DoctorCheck::skipped(
-            "openai_tunnel_runtime",
-            "OpenAI tunnel mode is not configured",
-        );
+        return DoctorCheck::skipped("openai_tunnel_runtime", "No OpenAI tunnels are enabled");
     }
     let mut ready_paths = Vec::new();
     let mut missing = Vec::new();
@@ -1198,12 +1192,14 @@ mod tests {
         }
         let mut config = default_config(root.path().to_path_buf());
         config.openai_tunnel = Some(OpenAiTunnelConfig {
+            enabled: true,
             tunnel_id: "tunnel_0123456789abcdef0123456789abcdef".into(),
             api_key_ref: format!("file:{}", first.display()),
             organization_id: None,
             client_path: None,
         });
         config.additional_openai_tunnels.push(OpenAiTunnelConfig {
+            enabled: true,
             tunnel_id: "tunnel_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
             api_key_ref: format!("file:{}", second.display()),
             organization_id: None,
